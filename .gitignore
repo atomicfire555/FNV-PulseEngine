@@ -1,0 +1,9 @@
+/package/meshes/
+/package/textures/
+/package/sound/
+/package/NVSE/Plugins/*.dll
+/package/NVSE/Plugins/*.pdb
+/xnvse/
+/pyffi/
+__pycache__/
+*.pyc

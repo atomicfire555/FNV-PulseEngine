@@ -1,0 +1,99 @@
+name: Build Pulse Engine - Blood Overhaul (New Vegas)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Same pins as the Dynamic Bloodpool Framework port
+  XNVSE_REF: dfb7928077fd86e6498cb90af690547d1dd70de6
+  PYFFI_REF: 7f4404dbb8cf832dadd4b3150819340b8764f9b0
+  NIFXML_REF: f265c56482c728c6877e45d5b5993d3bff83670a
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out plugin
+        uses: actions/checkout@v4
+
+      - name: Check out xNVSE SDK
+        uses: actions/checkout@v4
+        with:
+          repository: xNVSE/NVSE
+          ref: ${{ env.XNVSE_REF }}
+          path: xnvse
+
+      - name: Check out pyffi
+        uses: actions/checkout@v4
+        with:
+          repository: niftools/pyffi
+          ref: ${{ env.PYFFI_REF }}
+          path: pyffi
+
+      - name: Check out nif.xml for pyffi
+        uses: actions/checkout@v4
+        with:
+          repository: niftools/nifxml
+          ref: ${{ env.NIFXML_REF }}
+          path: pyffi/pyffi/formats/nif/nifxml
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate meshes, textures, animation sheets and sounds
+        shell: pwsh
+        run: |
+          python -m pip install --quiet numpy pillow setuptools  # setuptools provides distutils, which pyffi still imports
+          python tools/make_assets.py pyffi package
+          if ($LASTEXITCODE -ne 0) { throw "asset generation failed" }
+
+      - name: Set up MSVC (x86)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Put plugin source into the example project
+        shell: pwsh
+        run: |
+          Copy-Item src\main.cpp xnvse\nvse_plugin_example\main.cpp -Force
+          Copy-Item src\*.h xnvse\nvse_plugin_example\ -Force
+
+      - name: Build Release | Win32
+        run: >
+          msbuild /m xnvse\nvse_plugin_example\nvse_plugin_example.sln
+          /p:Configuration=Release /p:Platform=Win32
+          /p:PlatformToolset=v143 /p:PostBuildEventUseInBuild=false
+
+      - name: Verify DLL (32-bit, NVSE exports)
+        shell: pwsh
+        run: |
+          $dll = "xnvse\nvse_plugin_example\Release\nvse_plugin_example.dll"
+          $hdr = dumpbin /headers $dll | Out-String
+          $exp = dumpbin /exports $dll | Out-String
+          Write-Output ($exp -split "`n" | Select-String "NVSEPlugin|PulseEngine_")
+          if ($hdr -notmatch '14C machine \(x86\)') { throw "DLL is not 32-bit x86" }
+          foreach ($name in 'NVSEPlugin_Query', 'NVSEPlugin_Load', 'PulseEngine_GetVersion') {
+            if ($exp -notmatch $name) { throw "missing export $name" }
+          }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "xnvse\nvse_plugin_example\Release"
+          Copy-Item "$out\nvse_plugin_example.dll" package\NVSE\Plugins\PulseEngine.dll
+          Copy-Item "$out\nvse_plugin_example.pdb" package\NVSE\Plugins\PulseEngine.pdb -ErrorAction SilentlyContinue
+          Copy-Item LICENSE, README.md package\
+          Get-ChildItem -Recurse package -File | Measure-Object -Property Length -Sum | Select-Object Count, Sum
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: PulseEngine-BloodOverhaul-NV
+          path: package/
