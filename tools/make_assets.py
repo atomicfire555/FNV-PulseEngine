@@ -192,8 +192,11 @@ CLUSTERS = [
 ]
 
 
+TURN = [True]  # False while building the projectile meshes, which fly along +Y as in Pulse Engine
+
+
 def turn(p):
-    return (p[1], -p[0], p[2])
+    return (p[1], -p[0], p[2]) if TURN[0] else p
 
 
 def streak(base, radius, length, verts, normals, uvs, tris):
@@ -362,7 +365,18 @@ def main():
             props = [nif.pp_shader(diffuse, drop_normal, glow=diffuse if suffix == 'Glow' else None, alpha=False, zwrite=True),
                      nif.material('PEDrop', 70.0, (0.35, 0.9, 0.2) if suffix == 'Glow' else None)]
             write('Drops/%s%s.nif' % (suffix, name), nif.node('PEDrop', [nif.shape('Drop', v, n, uv, t, props)]))
-    print('drops: %d meshes' % (len(CLUSTERS) * len(BLOODS)))
+    # The same clusters as projectile meshes for PulseEngine.esp: the engine flies a projectile along
+    # its model's +Y, Pulse Engine's own orientation.
+    TURN[0] = False
+    for suffix, matrix, gain in BLOODS:
+        diffuse = TEX + 'Drops\\Drop%s_d.dds' % suffix
+        for name, *params in CLUSTERS:
+            v, n, uv, t = cluster(name, *params)
+            props = [nif.pp_shader(diffuse, drop_normal, glow=diffuse if suffix == 'Glow' else None, alpha=False, zwrite=True),
+                     nif.material('PEDrop', 70.0, (0.35, 0.9, 0.2) if suffix == 'Glow' else None)]
+            write('Projectiles/%s%s.nif' % (suffix, name), nif.node('PEProjectile', [nif.shape('Drop', v, n, uv, t, props)]))
+    TURN[0] = True
+    print('drops: %d meshes, and as many projectile meshes' % (len(CLUSTERS) * len(BLOODS)))
 
     # Decals ---------------------------------------------------------------------------------
     shapes = []  # (stem, index, rows, size, opacity, raised, glow, shade)
@@ -471,6 +485,8 @@ def main():
 
     import make_sounds
     make_sounds.build(OUT)
+    import make_esp
+    make_esp.build(OUT)
     print('assets written to', OUT)
 
 

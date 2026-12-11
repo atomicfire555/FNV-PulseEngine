@@ -94,6 +94,11 @@ namespace pe::drops
 		blood::Type blood = blood::Type::kRed;
 	};
 
+	// Set by pe_proj.h while drops fly as engine projectiles and splats are engine decals.
+	inline bool (*g_launchHook)(Kind kind, int record, const Source& src, const Vec3& origin, const Vec3& dir, float speed, float scale) = nullptr;
+	inline bool (*g_engineDecalHook)(const decals::Request& rq, bool onObject) = nullptr;
+	inline bool g_landingOnObject = false;  // the landing being painted struck an object (not terrain)
+
 	inline std::string ModelFor(const Particle& p)
 	{
 		const Spec& sp = SpecOf(p.kind);
@@ -133,6 +138,10 @@ namespace pe::drops
 			p.pos = p.tested = origin;
 			p.vel = RandomInCone(axis, cone, v.spreadPower) * speed;
 			p.scale = g_rng.R(v.scaleMin, std::max(v.scaleMin, v.scaleMax));
+			if (g_launchHook) {
+				if (g_launchHook(kind, p.record, src, origin, p.vel, speed, p.scale)) ++made;
+				continue;
+			}
 			p.gravity = kGravity * sp.gravity[p.record] * gravityScale;
 			p.life = kind == Kind::kPoolPainter ? 2.0f : 4.0f;
 			g_parts.push_back(std::move(p));
@@ -243,7 +252,9 @@ namespace pe::drops
 	struct Pending
 	{
 		decals::Request rq;
-		bool fit = true;  // check the corners are on the surface first
+		bool fit = true;       // check the corners are on the surface first
+		bool engine = false;   // an engine decal (pe_proj.h)
+		bool onObject = false; // ... on an object rather than terrain
 	};
 	inline std::vector<Pending> g_pending;
 	inline int g_stumpLandings = 0;
@@ -348,9 +359,11 @@ namespace pe::drops
 		rq.spacing = isMeleeBouncer ? 0.0f : (isStump ? s.stumpDecalSpacing : (isFlyer ? s.flyerDecalSpacing : 0.25f));
 		rq.life = onWall ? s.wallLifetime : 0.0f;
 		rq.tilt = onWall ? g_rng.R(-0.22f, 0.22f) : 0.0f;
-		// Small dots fit anywhere; big marks are checked against ledges first.
+		// Small dots fit anywhere; big marks are checked against ledges first. Engine decals clip to
+		// the surface themselves.
 		const bool big = rq.shape != decals::Shape::kDot;
-		g_pending.push_back({ rq, big });
+		const bool engine = g_engineDecalHook && rq.shape != decals::Shape::kWall && rq.shape != decals::Shape::kPool;
+		g_pending.push_back({ rq, big && !engine, engine, g_landingOnObject });
 	}
 
 	inline void PlacePending(int& budget)
@@ -358,6 +371,8 @@ namespace pe::drops
 		std::size_t done = 0;
 		for (; done < g_pending.size() && budget >= 6; ++done) {
 			Pending& pd = g_pending[done];
+			if (pd.engine && g_engineDecalHook && g_engineDecalHook(pd.rq, pd.onObject)) continue;
+			if (pd.engine) pd.fit = pd.rq.shape != decals::Shape::kDot;  // falls back to a mesh
 			if (pd.fit) {
 				float lo, hi;
 				decals::SizeRange(pd.rq.shape, 0, lo, hi);

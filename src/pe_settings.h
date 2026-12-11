@@ -191,6 +191,8 @@ namespace pe
 		int vanillaSprayDecals{ 0 };   // [VanillaBlood] 0 stops the game's blood spray decals on nearby walls and floors
 		int dbfMode{ 1 };              // [Compatibility] 1 hands overlapping features to Dynamic Bloodpool Framework
 		int testKey{ 0 };              // [Debug] a virtual-key code: sprays a test hit in front of you
+		int engineProjectiles{ 1 };    // [Particles] drops are engine projectiles (needs ShowOff NVSE and PulseEngine.esp)
+		int engineDecals{ 1 };         // [Particles] their splats are engine decals
 
 		// One INI value.
 		struct Entry
@@ -246,6 +248,8 @@ namespace pe
 			PE_ENTRY("Particles", "fFlyingDistance", kFloat, flyerDistance, 0.25f, 3.0f),
 			PE_ENTRY("Particles", "fGravity", kFloat, particleGravity, 0.25f, 3.0f),
 			PE_ENTRY("Particles", "iBouncerCount", kInt, bouncerCount, 0, 40),
+			PE_ENTRY("Particles", "bEngineProjectiles", kBool, engineProjectiles, 0, 1),
+			PE_ENTRY("Particles", "bEngineDecals", kBool, engineDecals, 0, 1),
 			PE_ENTRY("AnimatedDecals", "bEnabled", kBool, liveDecals, 0, 1),
 			PE_ENTRY("AnimatedDecals", "fBigDropChance", kFloat, bigDropPercent, 0, 10),
 			PE_ENTRY("AnimatedDecals", "fHeavySplatChance", kFloat, heavySplatPercent, 0, 50),

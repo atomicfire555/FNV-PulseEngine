@@ -52,6 +52,9 @@ jobs:
         run: |
           python -m pip install --quiet numpy pillow setuptools  # setuptools provides distutils, which pyffi still imports
           python tools/make_assets.py pyffi package
+          if (-not (Test-Path package\PulseEngine.esp)) { throw "PulseEngine.esp was not built" }
+          $esp = [IO.File]::ReadAllBytes("package\PulseEngine.esp")
+          if ([Text.Encoding]::ASCII.GetString($esp, 0, 4) -ne "TES4") { throw "PulseEngine.esp has no TES4 header" }
           if ($LASTEXITCODE -ne 0) { throw "asset generation failed" }
 
       - name: Set up MSVC (x86)

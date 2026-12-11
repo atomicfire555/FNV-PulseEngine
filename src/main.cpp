@@ -42,6 +42,7 @@
 #endif
 
 #include "pe_melee.h"
+#include "pe_proj.h"
 #include "pe_vanilla.h"
 
 IDebugLog gLog("PulseEngine.log");
@@ -94,6 +95,7 @@ namespace
 		if (void* hd = eng::HitData(victim)) {
 			e.damage = eng::At<float>(hd, 0x14);
 			if (TESForm* w = eng::At<TESForm*>(hd, 0x30)) e.weapon = w->refID;
+			if (e.weapon && e.weapon == proj::g_weaponID) return;  // one of our own drops: no blood from blood
 			e.pos = { eng::At<float>(hd, 0x38), eng::At<float>(hd, 0x3C), eng::At<float>(hd, 0x40) };
 			e.angle = { eng::At<float>(hd, 0x44), eng::At<float>(hd, 0x48), eng::At<float>(hd, 0x4C) };
 			e.flags = eng::At<UInt32>(hd, 0x58);
@@ -235,8 +237,16 @@ namespace
 			PE_LOG("compatibility: both plugins spray blood on every hit. Turn one off: [BloodSpray] bStatus=0 in DynamicBloodpoolFramework.ini, or [Particles] bEnabled=0 here.");
 	}
 
+	bool LaunchThunk(drops::Kind kind, int record, const drops::Source& src, const Vec3& origin, const Vec3& dir, float speed, float scale)
+	{
+		return proj::Launch(kind, record, src, origin, dir, speed, scale);
+	}
+
 	void ApplyAll()
 	{
+		proj::ApplyGravity();
+		drops::g_launchHook = proj::Active() ? &LaunchThunk : nullptr;
+		drops::g_engineDecalHook = proj::EngineDecals() ? &proj::PlaceEngineDecal : nullptr;
 		vanilla::Apply();
 		ApplyCompatibility();
 		g_collisionLayer = 1;
@@ -273,6 +283,7 @@ namespace
 	void ReleaseEverything()
 	{
 		drops::ReleaseAll();
+		proj::ReleaseAll();
 		decals::ReleaseAll();
 		water::ReleaseAll();
 		melee::ReleaseAll();
@@ -346,6 +357,8 @@ namespace
 			for (auto it = g_deathTime.begin(); it != g_deathTime.end();) it = (g_now - it->second > 600.0) ? g_deathTime.erase(it) : std::next(it);
 		RunDueTasks();
 		streams::UpdateStreams();
+		proj::UpdateFlight();
+		proj::ProcessLandings();
 		int budget = S().raysPerFrame;
 		drops::Update(dt, budget);
 		decals::Update(dt);
@@ -356,11 +369,17 @@ namespace
 	}
 
 	NVSEMessagingInterface* g_messaging = nullptr;
+	NVSEEventManagerInterface* g_events = nullptr;
 	PluginHandle g_handle = kPluginHandle_Invalid;
 
 	void MessageHandler(NVSEMessagingInterface::Message* msg)
 	{
 		switch (msg->type) {
+		case NVSEMessagingInterface::kMessage_PostLoad:
+			// ShowOff NVSE registers its events when it loads; every plugin has loaded by now.
+			proj::g_haveShowOff = g_events && g_events->SetNativeEventHandler("ShowOff:OnProjectileImpact", proj::OnImpactEvent);
+			PE_LOG(proj::g_haveShowOff ? "ShowOff NVSE found: listening to its OnProjectileImpact" : "ShowOff NVSE not found: drops fly as the plugin's own meshes");
+			break;
 		case NVSEMessagingInterface::kMessage_PostPostLoad:
 			if (g_messaging && g_messaging->RegisterListener(g_handle, "JohnnyGuitarNVSE", JohnnyGuitarHandler))
 				PE_LOG("JohnnyGuitarNVSE found: using its OnLimbGone events for stump streams");
@@ -373,6 +392,7 @@ namespace
 				PE_LOG("Pulse Engine - Blood Overhaul loaded, switched off in its settings");
 				break;
 			}
+			proj::Resolve();
 			vanilla::CollectImpacts();
 			live::Install();
 			melee::LoadBlacklist();
@@ -439,6 +459,7 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 		return true;
 	}
 	auto* events = static_cast<NVSEEventManagerInterface*>(nvse->QueryInterface(kInterface_EventManager));
+	g_events = events;
 	if (events && events->SetNativeEventHandler("OnDeath", OnDeathHandler)) _MESSAGE("OnDeath handler registered");
 	else _ERROR("could not register the OnDeath handler (xNVSE too old?) - death streams and pools are off");
 	if (events && events->SetNativeEventHandler("OnHit", OnHitHandler)) _MESSAGE("OnHit handler registered");
