@@ -359,6 +359,7 @@ namespace
 		streams::UpdateStreams();
 		proj::UpdateFlight();
 		proj::ProcessLandings();
+		proj::LogStats();
 		int budget = S().raysPerFrame;
 		drops::Update(dt, budget);
 		decals::Update(dt);
@@ -372,12 +373,21 @@ namespace
 	NVSEEventManagerInterface* g_events = nullptr;
 	PluginHandle g_handle = kPluginHandle_Invalid;
 
+	// ShowOff NVSE registers OnProjectileImpact with xNVSE's flush-on-load flag: xNVSE drops every handler
+	// of it, native ones included, as a save loads and on New Game. So the handler is set again after each.
+	bool ListenToImpacts()
+	{
+		if (!g_events) return false;
+		g_events->RemoveNativeEventHandler("ShowOff:OnProjectileImpact", proj::OnImpactEvent);
+		return g_events->SetNativeEventHandler("ShowOff:OnProjectileImpact", proj::OnImpactEvent);
+	}
+
 	void MessageHandler(NVSEMessagingInterface::Message* msg)
 	{
 		switch (msg->type) {
 		case NVSEMessagingInterface::kMessage_PostLoad:
 			// ShowOff NVSE registers its events when it loads; every plugin has loaded by now.
-			proj::g_haveShowOff = g_events && g_events->SetNativeEventHandler("ShowOff:OnProjectileImpact", proj::OnImpactEvent);
+			proj::g_haveShowOff = ListenToImpacts();
 			PE_LOG(proj::g_haveShowOff ? "ShowOff NVSE found: listening to its OnProjectileImpact" : "ShowOff NVSE not found: drops fly as the plugin's own meshes");
 			break;
 		case NVSEMessagingInterface::kMessage_PostPostLoad:
@@ -406,6 +416,7 @@ namespace
 		case NVSEMessagingInterface::kMessage_NewGame:
 			ReleaseEverything();
 			g_inGame = true;
+			if (proj::g_haveShowOff && !ListenToImpacts()) PE_ERROR("ShowOff NVSE's OnProjectileImpact could not be listened to again after loading");
 			break;
 		case NVSEMessagingInterface::kMessage_PreLoadGame:
 		case NVSEMessagingInterface::kMessage_ExitToMainMenu:

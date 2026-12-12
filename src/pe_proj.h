@@ -54,6 +54,15 @@ namespace pe::proj
 	inline bool Active() { return g_haveShowOff && g_haveEsp && S().engineProjectiles; }
 	inline bool EngineDecals() { return Active() && S().engineDecals; }
 
+	// Counts for the log ([Debug] iLevel=1): where drops go between launch and splat.
+	struct Stats
+	{
+		UInt32 launched = 0, launchFailed = 0, events = 0, landings = 0, lost = 0, water = 0, onActor = 0, painted = 0;
+		UInt32 decalAsked = 0, decalMade = 0, decalNone = 0, decalNoTarget = 0, decalNoTxst = 0;
+	};
+	inline Stats g_stats;
+	inline double g_statsAt = 0.0;
+
 	// Call at DeferredInit.
 	inline void Resolve()
 	{
@@ -148,7 +157,11 @@ namespace pe::proj
 		eng::At<float>(projectile, 0x68) = speed;
 		const Vec3 d = Normalize(dir);
 		TESObjectREFR* ref = Spawn(projectile, origin, std::atan2(d.x, d.y), -std::asin(Clamp(d.z, -1.0f, 1.0f)), src.cell);
-		if (!ref) return false;
+		if (!ref) {
+			++g_stats.launchFailed;
+			return false;
+		}
+		++g_stats.launched;
 		ref->scale = scale;
 		if (void* node = eng::RefNiNode(ref)) eng::At<float>(node, 0x64) = scale;
 		Live l;
@@ -212,6 +225,7 @@ namespace pe::proj
 	// impact): the projectile, then { source, weapon, what it hit }. Copy only.
 	inline void OnImpactEvent(TESObjectREFR* projectile, void* /*parameters*/)
 	{
+		++g_stats.events;
 		if (!projectile || !projectile->baseForm || !g_byBase.count(projectile->baseForm)) return;
 		Landing l;
 		l.projectile = projectile->refID;
@@ -361,7 +375,10 @@ namespace pe::proj
 		const int variant = g_rng.I(0, decals::Variants(rq.shape) - 1);
 		const int shape = ShapeIndex(rq.shape, variant);
 		void* textureSet = shape >= 0 ? g_txst[BloodIndex(rq.blood)][shape] : nullptr;
-		if (!textureSet) return false;
+		if (!textureSet) {
+			++g_stats.decalNoTxst;
+			return false;
+		}
 		float lo, hi;
 		decals::SizeRange(rq.shape, variant, lo, hi);
 		const float size = g_rng.R(lo, hi) * rq.sizeScale;
@@ -374,7 +391,10 @@ namespace pe::proj
 		Vec3 at = rq.pos + n * 4.0f, facing = -n;
 		if (!onObject) {
 			target = TerrainTarget(rq.pos);
-			if (!target) return false;
+			if (!target) {
+				++g_stats.decalNoTarget;
+				return false;
+			}
 			type = 1;
 			at = rq.pos + n * 0.5f;
 			facing = n;
@@ -399,9 +419,14 @@ namespace pe::proj
 		d.whichUVQuadrant = 4;  // the whole texture (0..3 would take a quarter of it)
 		d.alphaBlend = 1;
 		const UInt32 before = DecalCount(mgr);
+		++g_stats.decalAsked;
 		ThisStdCall<void>(kAddr_AddDecal, mgr, &d, static_cast<UInt32>(type), true);
 		const UInt32 after = DecalCount(mgr);
-		if (after <= before) return true;  // spaced out or no surface: nothing made, nothing to do
+		if (after <= before) {  // spaced out or no surface: nothing made, nothing to do
+			++g_stats.decalNone;
+			return true;
+		}
+		g_stats.decalMade += after - before;
 		std::vector<void*> made;
 		NewDecals(mgr, after - before, made);
 		for (void* decal : made) eng::At<float>(decal, 0x08) = rq.life > 0.0f ? rq.life : S().decalLifetime;
@@ -449,6 +474,7 @@ namespace pe::proj
 		std::vector<Landing> landings;
 		landings.swap(g_landings);
 		for (const Landing& l : landings) {
+			++g_stats.landings;
 			auto found = g_live.find(l.projectile);
 			Live live;
 			if (found != g_live.end()) {
@@ -456,11 +482,17 @@ namespace pe::proj
 				g_live.erase(found);
 			} else {
 				auto info = g_byBase.find(l.base);
-				if (info == g_byBase.end()) continue;
+				if (info == g_byBase.end()) {
+					++g_stats.lost;
+					continue;
+				}
 				live.info = info->second;
 				live.cell = l.cell;
 			}
-			if (!l.cell || !eng::CellObjectNode(l.cell)) continue;
+			if (!l.cell || !eng::CellObjectNode(l.cell)) {
+				++g_stats.lost;
+				continue;
+			}
 			drops::Particle p;
 			p.kind = live.info.kind;
 			p.blood = live.info.blood;
@@ -469,11 +501,16 @@ namespace pe::proj
 			p.vel = live.dir * 300.0f;
 			// Into water: a splash, and nothing on the bed below.
 			if (l.material == 8) {
+				++g_stats.water;
 				drops::Splash(p, l.pos);
 				continue;
 			}
 			// On someone: nothing, as in Pulse Engine.
-			if (l.hitActor || l.material == 6 || l.material == 10 || l.material == 11) continue;
+			if (l.hitActor || l.material == 6 || l.material == 10 || l.material == 11) {
+				++g_stats.onActor;
+				continue;
+			}
+			++g_stats.painted;
 			// The surface: a short ray along the drop's path, else the contact normal, else facing it.
 			Vec3 normal = -live.dir;
 			const float cl = Length(l.contact);
@@ -483,6 +520,20 @@ namespace pe::proj
 			drops::g_landingOnObject = l.hit != 0;
 			drops::Paint(p, l.pos, normal);
 		}
+	}
+
+	// Every 10 s while anything happened, at [Debug] iLevel=1.
+	inline void LogStats()
+	{
+		if (g_peTrace < 1 || g_now - g_statsAt < 10.0) return;
+		g_statsAt = g_now;
+		const Stats& t = g_stats;
+		if (!t.launched && !t.launchFailed && !t.events) return;
+		PE_LOG("projectiles (10 s): launched %u, failed %u, in flight %u | impact events %u, ours %u, lost %u, water %u, on actors %u, painted %u",
+			t.launched, t.launchFailed, static_cast<UInt32>(g_live.size()), t.events, t.landings, t.lost, t.water, t.onActor, t.painted);
+		PE_LOG("engine decals (10 s): asked %u, made %u, none made %u, no terrain target %u, no texture set %u%s",
+			t.decalAsked, t.decalMade, t.decalNone, t.decalNoTarget, t.decalNoTxst, g_decalsBroken ? " (switched off after a fault)" : "");
+		g_stats = Stats{};
 	}
 
 	inline void ReleaseAll()
