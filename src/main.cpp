@@ -83,6 +83,15 @@ namespace
 		~Locked() { LeaveCriticalSection(&g_lock); }
 	};
 
+	// xNVSE hands each hit to OnHit twice; the second copy is dropped.
+	HitEvent g_lastHit;
+	UInt32 g_lastHitTick = 0;
+	bool SameHit(const HitEvent& a, const HitEvent& b)
+	{
+		return a.victim == b.victim && a.attacker == b.attacker && a.weapon == b.weapon && a.flags == b.flags && a.damage == b.damage &&
+			Dist2(a.pos, b.pos) < 1.0f;
+	}
+
 	void OnHitHandler(TESObjectREFR* /*thisObj*/, void* parameters)
 	{
 		auto** args = static_cast<void**>(parameters);  // { target, attacker }
@@ -96,13 +105,24 @@ namespace
 			e.damage = eng::At<float>(hd, 0x14);
 			if (TESForm* w = eng::At<TESForm*>(hd, 0x30)) e.weapon = w->refID;
 			if (e.weapon && e.weapon == proj::g_weaponID) return;  // one of our own drops: no blood from blood
+			// ActorHitData +0x08: the projectile (or explosion) that hit. Our drops come with no weapon.
+			if (auto* projectile = eng::At<TESObjectREFR*>(hd, 0x08))
+				if (projectile->typeID >= kFormType_MissileProjectile && projectile->typeID <= kFormType_FlameProjectile && projectile->baseForm &&
+					proj::g_byBase.count(projectile->baseForm))
+					return;
 			e.pos = { eng::At<float>(hd, 0x38), eng::At<float>(hd, 0x3C), eng::At<float>(hd, 0x40) };
 			e.angle = { eng::At<float>(hd, 0x44), eng::At<float>(hd, 0x48), eng::At<float>(hd, 0x4C) };
 			e.flags = eng::At<UInt32>(hd, 0x58);
 			if (!e.attacker)
 				if (auto* src = eng::At<TESObjectREFR*>(hd, 0x00)) e.attacker = src->refID;
 		}
+		// No one, nothing and no damage: a drop or a bit of gore landing on the body, not a wound.
+		if (!e.attacker && !e.weapon && e.damage <= 0.0f) return;
 		Locked lock;
+		const UInt32 tick = GetTickCount();
+		if (tick - g_lastHitTick < 100 && SameHit(e, g_lastHit)) return;
+		g_lastHit = e;
+		g_lastHitTick = tick;
 		if (g_hitQueue.size() < 256) g_hitQueue.push_back(e);
 	}
 
