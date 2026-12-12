@@ -15,6 +15,8 @@
 // thread in New Vegas.
 #pragma once
 
+#include <unordered_set>
+
 #include "pe_blood.h"
 #include "pe_settings.h"
 
@@ -299,12 +301,14 @@ namespace pe::live
 	}
 
 	// Gives a slot texture found in the texture list the slot's live texture.
+	inline UInt32 g_notReady = 0;  // matched slot textures the renderer had not prepared yet (for the log)
+
 	inline void PatchOne(Slot& s, void* niTexture)
 	{
 		void* texData = eng::At<void*>(niTexture, 0x24);
-		if (!texData) return;  // not prepared by the renderer yet: a later scan catches it
+		if (!texData) { ++g_notReady; return; }  // not prepared by the renderer yet: a later scan catches it
 		auto*& d3d = eng::At<IDirect3DBaseTexture9*>(texData, 0x64);
-		if (!d3d) return;
+		if (!d3d) { ++g_notReady; return; }
 		if (d3d == s.live) {
 			if (std::find(s.patched.begin(), s.patched.end(), niTexture) == s.patched.end()) s.patched.push_back(niTexture);
 			return;
@@ -350,13 +354,38 @@ namespace pe::live
 		int slot[128];
 		int count;
 	};
+	// What the texture list held at the last scan, for the log ([Debug] iLevel=1).
+	struct ListStats
+	{
+		UInt32 entries = 0, pulse = 0, matched = 0;
+	};
+	inline ListStats g_listStats;
+
+	inline std::vector<std::pair<std::string, int>> g_seenPaths;  // PulseEngine paths to log once each
+	inline std::unordered_set<std::string> g_loggedPaths;
+
+	inline bool HasPulseEngine(const char* path, std::size_t n)
+	{
+		for (std::size_t i = 0; i + 11 <= n; ++i)
+			if (_strnicmp(path + i, "pulseengine", 11) == 0) return true;
+		return false;
+	}
+
 	inline void ScanList(ScanContext& ctx)
 	{
 		ctx.count = 0;
-		eng::ForEachSourceTextureUnlocked([&](void* tex, const char* path) {
+		ListStats stats;
+		eng::ForEachSourceTextureUnlocked([&](void* tex, const char* path, int field) {
 			// Only the end of a path matters: every slot file is "...pulseengine\live\<name>NN_d.dds".
-			const std::size_t n = std::strlen(path);
-			if (n < 24 || ctx.count >= 128) return;
+			const std::size_t n = strnlen(path, 520);
+			++stats.entries;
+			if (g_peTrace >= 1 && n < 520 && HasPulseEngine(path, n)) {
+				++stats.pulse;
+				if (g_seenPaths.size() < 24) g_seenPaths.emplace_back(std::string(path, n), field);
+			}
+			if (n < 24 || n >= 520 || ctx.count >= 128) return;
+			for (int i = 0; i < ctx.count; ++i)
+				if (ctx.found[i] == tex) return;  // matched through its other path
 			const char* end = path + n;
 			if (_stricmp(end - 6, "_d.dds") != 0) return;
 			char lower[64];
@@ -371,10 +400,32 @@ namespace pe::live
 					ctx.found[ctx.count] = tex;
 					ctx.slot[ctx.count] = static_cast<int>(i);
 					++ctx.count;
+					++stats.matched;
 					return;
 				}
 			}
 		});
+		g_listStats = stats;
+	}
+
+	// Every 10 s at [Debug] iLevel=1: what the texture list holds, and each PulseEngine path once.
+	inline void LogListStats()
+	{
+		static double at = 0.0;
+		static UInt32 lastPulse = 0xFFFFFFFF, lastLive = 0xFFFFFFFF, lastNotReady = 0xFFFFFFFF;
+		for (const auto& [path, field] : g_seenPaths)
+			if (g_loggedPaths.size() < 64 && g_loggedPaths.insert(path).second) PE_LOG("texture list: holds \"%s\" (path field +0x%02X)", path.c_str(), field);
+		g_seenPaths.clear();
+		if (g_peTrace < 1 || g_now - at < 10.0) return;
+		at = g_now;
+		UInt32 live = 0;
+		for (const Slot& sl : g_slots) live += sl.live ? 1 : 0;
+		if (g_listStats.pulse == lastPulse && live == lastLive && g_notReady == lastNotReady) return;
+		lastPulse = g_listStats.pulse;
+		lastLive = live;
+		lastNotReady = g_notReady;
+		PE_LOG("texture list: %u paths, %u with PulseEngine in them, %u slot textures matched (%u times not ready yet); %u of %u slots live",
+			g_listStats.entries, g_listStats.pulse, g_listStats.matched, g_notReady, live, static_cast<UInt32>(g_slots.size()));
 	}
 	inline bool GuardedScanUnlocked(ScanContext& ctx)
 	{
@@ -454,6 +505,7 @@ namespace pe::live
 					return;
 				}
 		}
+		LogListStats();
 		const Settings& st = S();
 		g_uploadBudget = st.liveDecalUploadsPerFrame > 0 ? st.liveDecalUploadsPerFrame : 1 << 30;
 		const auto family = [&](int base, int count, float delay, float seconds, bool spreadNow) {

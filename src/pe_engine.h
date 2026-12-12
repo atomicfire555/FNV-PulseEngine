@@ -731,8 +731,11 @@ namespace pe
 			int guard = 0;
 			for (void* tex = *reinterpret_cast<void**>(kAddr_TextureListHead); tex && guard < 200000; tex = At<void*>(tex, 0x2C), ++guard) {
 				if (At<UInt32>(tex, 0) != kVtbl_NiSourceTexture) continue;
+				// NiSourceTexture +0x30 and +0x34: two path strings (JIP's ddsPath1/ddsPath2); either may hold it.
 				const char* path = At<const char*>(tex, 0x30);
-				if (path) fn(tex, path);
+				const char* path2 = At<const char*>(tex, 0x34);
+				if (path) fn(tex, path, 0x30);
+				if (path2 && path2 != path) fn(tex, path2, 0x34);
 			}
 		}
 
