@@ -31,7 +31,7 @@ namespace pe
 		float deathStreamVolume{ 1.0f };
 		float stumpStreamVolume{ 1.0f };
 		// [Droplets] flyers: the spray along the bullet's path
-		int dropletCount{ 8 };
+		int dropletCount{ 18 };
 		float coneDegrees{ 5.0f };
 		float lift{ 0.0f };
 		float streamSeconds{ 0.3f };
@@ -43,13 +43,13 @@ namespace pe
 		float particleGravity{ 1.85f };
 		float surfaceOffset{ 4.0f };
 		// [Drips]
-		int dripCount{ 6 };
+		int dripCount{ 16 };
 		float dripConeDegrees{ 25.0f };
 		float dripPush{ 0.3f };
 		float dripScaleMin{ 1.2f };
 		float dripScaleMax{ 1.85f };
 		// [Bouncers]
-		int bouncerCount{ 5 };
+		int bouncerCount{ 12 };
 		float bouncerConeDegrees{ 85.0f };
 		float bouncerUpwardBias{ 0.25f };
 		float bouncerScaleMin{ 1.7f };
@@ -57,20 +57,20 @@ namespace pe
 		float bouncerSpeedMin{ 0.7f };
 		float bouncerSpeedMax{ 1.3f };
 		float heavyHitShare{ 0.5f };
-		float heavyHitBouncers{ 1.3f };
-		float killBouncers{ 1.4f };
-		float oneShotBouncers{ 1.6f };
+		float heavyHitBouncers{ 1.6f };
+		float killBouncers{ 2.0f };
+		float oneShotBouncers{ 2.5f };
 		// [DeathStream]
 		float deathSecondsMin{ 3.0f };
 		float deathSecondsMax{ 6.0f };
-		int deathPerTick{ 2 };
+		int deathPerTick{ 3 };
 		float deathPulsesMin{ 1.2f };
 		float deathPulsesMax{ 2.6f };
 		float deathConeDegrees{ 7.0f };
 		float deathUpward{ 0.9f };
 		float deathScaleMin{ 1.0f };
 		float deathScaleMax{ 1.5f };
-		int deathMaxStreams{ 4 };
+		int deathMaxStreams{ 6 };
 		// [StumpStream]
 		float stumpSecondsMin{ 4.0f };
 		float stumpSecondsMax{ 6.7f };
@@ -89,9 +89,9 @@ namespace pe
 		float stumpDecalSpacing{ 0.08f };
 		// [Decals]
 		float bigDropPercent{ 1.0f };
-		float flyerDecalScale{ 2.2f };
+		float flyerDecalScale{ 3.0f };
 		float flyerDecalSpacing{ 0.12f };
-		int maxDecalsPerActor{ 20 };
+		int maxDecalsPerActor{ 32 };
 		// [GameTweaks] the game's own caps while the mod runs; 0 leaves one as it is
 		int gameMaxDecals{ 1000 };
 		int gameMaxSkinDecals{ 600 };
