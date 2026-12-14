@@ -402,6 +402,7 @@ namespace pe::streams
 		UInt16 known = 0;
 	};
 	inline std::unordered_map<UInt32, LimbWatch> g_limbWatch;
+	inline double g_nextLimbPoll = 0.0;
 
 	// ExtraDismemberedLimbs (0x5F): +0x0C mask; array of 0x14-byte entries at +0x24 (count +0x28).
 	inline bool ReadLimbs(void* xd, UInt16* mask)
@@ -527,6 +528,9 @@ namespace pe::streams
 			WatchLimbs(ref, true);
 			OnLimbGone(ref, g_limbWatch[e.refID], e.part);
 		}
+		// JohnnyGuitar events above are immediate. Only the fallback poll is periodic.
+		if (g_limbWatch.empty() || g_now < g_nextLimbPoll) return;
+		g_nextLimbPoll = g_now + 0.10;
 		for (auto it = g_limbWatch.begin(); it != g_limbWatch.end();) {
 			LimbWatch& w = it->second;
 			if (g_now - w.lastSeen > 120.0) {
@@ -558,5 +562,6 @@ namespace pe::streams
 		g_strengths.clear();
 		g_pooled.clear();
 		g_limbWatch.clear();
+		g_nextLimbPoll = 0.0;
 	}
 }

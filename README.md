@@ -81,11 +81,26 @@ or hides the game's or EVE's puff).
 - Mods that change the vanilla flesh impacts' decals: the live wounds take over those impacts' texture
   sets in memory (and put them back when switched off).
 
-## Status
+## 1.0.1 performance test
 
-Built and compile-checked; **not yet tested in game**. The addresses all come from JIP LN NVSE and
-xNVSE and are listed in `src/pe_engine.h`. Set `[Debug] iLevel=1` and send `PulseEngine.log` (next to
-`FalloutNV.exe`) with any report. `iTestKey` sprays a test hit in front of you.
+The test build coalesces texture scans after a mark starts. Scans stop after a short retry window.
+It also fixes case mismatches for the 44 animated textures, limits texture updates (including first
+frames), and skips repeated work for fully visible static meshes. Compatibility mode 2 is now accepted.
+
+- The number of drops per hit is unchanged. At 192 resident decals, extra ordinary splats last 15
+  seconds by default. The game count includes other mods. Mesh fallback uses its own count.
+  Pools, animated wall marks and skin wounds retain their separate lifetimes.
+- For the previous lifetime behavior, set `iBusyDecalThreshold=0` in `[Performance]`. Change
+  `fBusyDecalLifetime` to adjust how long extra marks stay. These settings apply to new marks.
+- `[Debug] bPerformance=1` logs a summary every ten seconds of unpaused play to `PulseEngine.log`
+  beside `FalloutNV.exe`. Leave `iLevel=0` for timing. Set `bPerformance=0` to turn summaries off.
+  The frame interval covers the main loop. Plugin time covers this plugin's callback, including
+  synchronous engine calls. Neither measures GPU time directly.
+- Compare the same encounter with the previous build. Start with ten seconds of quiet play,
+  finish a large fight and stay in view of the scene for at least 30 more seconds. Check that
+  the drops, streams, pending requests, texture scans and uploads return to zero in quiet windows.
+  The slot count tracks allocated textures, so it can remain nonzero. Check for visible animation
+  and any missing splats. Keep the log from each run before restarting.
 
 ## Building
 

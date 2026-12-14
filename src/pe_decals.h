@@ -24,6 +24,7 @@ namespace pe::decals
 		render::NodeSet ns;
 		TESObjectCELL* cell = nullptr;
 		Vec3 pos, normal;
+		double born = 0.0;
 		float size = 1.0f, age = 0.0f, life = 0.0f, fadeOut = -1.0f;  // fadeOut >= 0: being removed
 		Shape shape = Shape::kDot;
 		int liveSlot = -1;  // pool slot, released when the pool goes
@@ -32,6 +33,21 @@ namespace pe::decals
 	inline std::list<Decal> g_decals;  // stable addresses: the per-actor caps point into it
 
 	inline RateBudget g_rate;
+	inline double g_nextUpdate = 0.0;
+	inline UInt32 g_shortSplats = 0;
+
+	// Only change the lifetime of a new mark. Never shorten another mod's decals
+	// or revisit engine pointers for this budget. A dedicated life wins (walls, pools).
+	inline float SplatLifetime(float dedicated, std::size_t resident)
+	{
+		if (dedicated > 0.0f) return dedicated;
+		const Settings& s = S();
+		if (s.busyThreshold > 0 && resident >= static_cast<std::size_t>(s.busyThreshold) && s.busyLifetime < s.decalLifetime) {
+			++g_shortSplats;
+			return s.busyLifetime;
+		}
+		return s.decalLifetime;
+	}
 	inline std::unordered_map<std::uint64_t, std::deque<Decal*>> g_owned;  // per actor and kind, oldest first
 
 	inline int CapFor(Owner o)
@@ -193,7 +209,8 @@ namespace pe::decals
 		if (!render::Acquire(ModelFor(rq.shape, rq.blood, variant), true, rq.shape == Shape::kPool, d.ns, true)) return false;
 		d.cell = rq.cell;
 		d.size = size;
-		d.life = rq.life > 0.0f ? rq.life : S().decalLifetime;
+		d.born = g_now;
+		d.life = SplatLifetime(rq.life, g_decals.size());
 		d.liveSlot = rq.shape == Shape::kPool ? variant : -1;
 		Vec3 x, y, z;
 		Frame(rq.normal, rq.shape == Shape::kWall || rq.shape == Shape::kFlyer, rq.tilt, x, y, z);
@@ -211,6 +228,7 @@ namespace pe::decals
 			render::Recycle(d.ns, nullptr);
 			return false;
 		}
+		g_nextUpdate = 0.0;
 		g_decals.push_back(std::move(d));
 		Decal* placed = &g_decals.back();
 		// Each actor keeps only so many of each kind: a new one fades that actor's oldest.
@@ -240,20 +258,27 @@ namespace pe::decals
 
 	inline void Update(float dt)
 	{
-		// Over the total: the oldest fade out.
-		int live = 0;
-		for (auto& d : g_decals)
-			if (d.fadeOut < 0.0f) ++live;
-		for (auto& d : g_decals) {
-			if (live <= S().maxDecals) break;
-			if (d.fadeOut < 0.0f) {
-				d.fadeOut = 0.0f;
-				--live;
+		if (g_decals.empty()) return;
+		const int cap = S().maxDecals;
+		if (static_cast<int>(g_decals.size()) > cap) {
+			int live = 0;
+			for (const auto& d : g_decals)
+				if (d.fadeOut < 0.0f) ++live;
+			for (auto& d : g_decals) {
+				if (live <= cap) break;
+				if (d.fadeOut < 0.0f) {
+					d.fadeOut = 0.0f;
+					--live;
+				}
 			}
+		} else if (g_now < g_nextUpdate) {
+			return;
 		}
+		// Fully visible meshes need no CPU work until the first fade is due.
+		g_nextUpdate = g_now + 3600.0;
 		for (auto it = g_decals.begin(); it != g_decals.end();) {
 			Decal& d = *it;
-			d.age += dt;
+			d.age = static_cast<float>(g_now - d.born);
 			if (d.fadeOut >= 0.0f) d.fadeOut += dt;
 			if (d.fadeOut >= 1.0f || (d.life > 0.0f && d.age >= d.life)) {
 				ForgetOwned(&d);
@@ -261,6 +286,10 @@ namespace pe::decals
 				it = g_decals.erase(it);
 				continue;
 			}
+			if (d.fadeOut >= 0.0f || d.age < 0.08f || d.age >= d.life - 4.0f)
+				g_nextUpdate = 0.0;
+			else
+				g_nextUpdate = std::min(g_nextUpdate, d.born + d.life - 4.0);
 			render::SetAlpha(d.ns, Alpha(d));
 			++it;
 		}
@@ -284,6 +313,8 @@ namespace pe::decals
 		for (auto& d : g_decals)
 			if (d.cell) Remove(d);
 		g_decals.clear();
+		g_nextUpdate = 0.0;
+		g_shortSplats = 0;
 		g_owned.clear();
 	}
 }

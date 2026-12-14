@@ -47,7 +47,7 @@
 
 IDebugLog gLog("PulseEngine.log");
 
-#define PE_VERSION 0x00010000  // 1.0.0, after Pulse Engine 1.0.0
+#define PE_VERSION 0x00010001  // 1.0.1 performance test
 
 namespace
 {
@@ -300,6 +300,58 @@ namespace
 	// ---------------------------------------------------------------------------------------------
 	// Lifetime
 	// ---------------------------------------------------------------------------------------------
+	// One sample per 10 seconds of unpaused game time. Callback elapsed time includes
+	// synchronous engine calls. The interval between callbacks includes the rest of the game.
+	struct PerfWindow
+	{
+		double elapsed = 0.0, total = 0.0, peak = 0.0, liveTotal = 0.0;
+		double previous = 0.0, intervals = 0.0;
+		UInt32 frames = 0, samples = 0, hits = 0, deaths = 0;
+	};
+	PerfWindow g_perf;
+
+	double TimerMS()
+	{
+		static const double scale = []() {
+			LARGE_INTEGER hz{};
+			QueryPerformanceFrequency(&hz);
+			return 1000.0 / static_cast<double>(hz.QuadPart);
+		}();
+		LARGE_INTEGER t{};
+		QueryPerformanceCounter(&t);
+		return static_cast<double>(t.QuadPart) * scale;
+	}
+
+	void SamplePerformance(double start, double liveMS, float dt, UInt32 hits, UInt32 deaths)
+	{
+		auto& w = g_perf;
+		const double ms = TimerMS() - start;
+		w.total += ms;
+		w.peak = std::max(w.peak, ms);
+		w.liveTotal += liveMS;
+		if (w.previous > 0.0 && start > w.previous) {
+			w.intervals += start - w.previous;
+			++w.samples;
+		}
+		w.previous = start;
+		++w.frames;
+		w.hits += hits;
+		w.deaths += deaths;
+		w.elapsed += dt;
+		if (w.elapsed < 10.0) return;
+		UInt32 bound = 0;
+		for (const auto& slot : live::g_slots) bound += slot.live ? 1u : 0u;
+		PE_LOG("perf: %.1fs | frame %.2f ms | plugin avg %.3f peak %.3f ms, animation avg %.3f ms | hits %u deaths %u | game decals %d mesh decals %u shortened %u | drops %u streams %u pending %u tasks %u | scans %u matched (last) %u slots %u uploads %u failed %u",
+			w.elapsed, w.samples ? w.intervals / w.samples : 0.0, w.total / w.frames, w.peak, w.liveTotal / w.frames,
+			w.hits, w.deaths, proj::SampleDecalCount(), static_cast<UInt32>(decals::g_decals.size()), decals::g_shortSplats,
+			static_cast<UInt32>(proj::g_live.size() + drops::g_parts.size()), static_cast<UInt32>(streams::g_streams.size()),
+			static_cast<UInt32>(drops::g_pending.size()), static_cast<UInt32>(g_tasks.size()), live::g_scans, live::g_listStats.matched,
+			bound, live::g_uploads, live::g_uploadFailures);
+		w = PerfWindow{};
+		w.previous = start;
+		live::g_scans = live::g_uploads = live::g_uploadFailures = decals::g_shortSplats = 0;
+	}
+
 	void ReleaseEverything()
 	{
 		drops::ReleaseAll();
@@ -313,6 +365,7 @@ namespace
 		live::Reset();
 		g_tasks.clear();
 		g_deathTime.clear();
+		g_perf = PerfWindow{};
 		if (g_lockInit) {
 			Locked lock;
 			g_hitQueue.clear();
@@ -328,6 +381,7 @@ namespace
 		// 6 attached, 5 attaching; anything else: the cell is leaving the scene.
 		if (m.newState == 6 || m.newState == 5) return;
 		const bool nodeAlive = m.newState == 4;  // detaching: the scene graph still exists
+		proj::PruneDecals(m.cell);
 		drops::OnCellDetach(m.cell);
 		decals::OnCellDetach(m.cell);
 		water::OnCellDetach(m.cell);
@@ -346,19 +400,26 @@ namespace
 	{
 		++g_frame;
 		if (!g_inGame || !g_ready) return;
-		if (eng::MenuMode()) return;  // the game is paused: so is the blood
+		if (eng::MenuMode()) { g_perf.previous = 0.0; return; }
 		const float dt = eng::FrameSeconds();
-		if (!(dt > 0.0f) || dt > 1.0f) return;
+		if (!(dt > 0.0f) || dt > 1.0f) { g_perf.previous = 0.0; return; }
+		const bool timing = S().performanceLog != 0;
+		const double start = timing ? TimerMS() : 0.0;
 		g_now += dt;
 		ReloadIfChanged();
+		if (timing != (S().performanceLog != 0)) {
+			g_perf = PerfWindow{};
+			live::g_scans = live::g_uploads = live::g_uploadFailures = decals::g_shortSplats = 0;
+		}
 		if (S().testKey) {
 			const bool down = (GetAsyncKeyState(S().testKey) & 0x8000) != 0;
 			if (down && !g_testDown) TestHit();
 			g_testDown = down;
 		}
-		std::vector<HitEvent> hits;
-		std::vector<UInt32> deaths;
-		std::vector<streams::LimbEvent> limbs;
+		// Keep both sides of the queue swap allocated across combat bursts.
+		static std::vector<HitEvent> hits;
+		static std::vector<UInt32> deaths;
+		static std::vector<streams::LimbEvent> limbs;
 		{
 			Locked lock;
 			hits.swap(g_hitQueue);
@@ -373,20 +434,29 @@ namespace
 			for (UInt32 id : deaths) ProcessDeath(id);
 			streams::UpdateLimbs(limbs);
 		}
-		if (g_deathTime.size() > 1024)
+		static double nextPrune = 0.0;
+		if (g_deathTime.size() > 1024 && g_now >= nextPrune) {
+			nextPrune = g_now + 5.0;
 			for (auto it = g_deathTime.begin(); it != g_deathTime.end();) it = (g_now - it->second > 600.0) ? g_deathTime.erase(it) : std::next(it);
+		}
 		RunDueTasks();
 		streams::UpdateStreams();
 		proj::UpdateFlight();
-		proj::ProcessLandings();
-		proj::LogStats();
 		int budget = S().raysPerFrame;
+		proj::ProcessLandings(budget);
+		proj::LogStats();
 		drops::Update(dt, budget);
 		decals::Update(dt);
 		water::Update(dt);
 		melee::UpdateRibbons();
+		const double liveStart = start ? TimerMS() : 0.0;
 		live::UpdateFrame();
+		const double liveMS = start ? TimerMS() - liveStart : 0.0;
 		render::UpdateRoots(dt);
+		if (start && S().performanceLog) SamplePerformance(start, liveMS, dt, static_cast<UInt32>(hits.size()), static_cast<UInt32>(deaths.size()));
+		hits.clear();
+		deaths.clear();
+		limbs.clear();
 	}
 
 	NVSEMessagingInterface* g_messaging = nullptr;
@@ -430,6 +500,8 @@ namespace
 			vanilla::LogTweaks();
 			g_iniStamp = IniStamp();
 			g_ready = true;
+			PE_LOG("performance test: summaries %s, busy threshold %d, extra splats %.1f s, normal %.1f s",
+				S().performanceLog ? "on" : "off", S().busyThreshold, S().busyLifetime, S().decalLifetime);
 			PE_LOG("Pulse Engine - Blood Overhaul (New Vegas) %d.%d.%d loaded successfully", PE_VERSION >> 16, (PE_VERSION >> 8) & 0xFF, PE_VERSION & 0xFF);
 			break;
 		case NVSEMessagingInterface::kMessage_PostLoadGame:

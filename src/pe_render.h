@@ -101,7 +101,7 @@ namespace pe::render
 		void* dyn = nullptr;     // drops, ribbons, splashes (moved every frame)
 		void* decals = nullptr;  // decals, pools, wall drips
 		int dynCount = 0, decalCount = 0;
-		bool decalsDirty = false;
+		bool decalsDirty = false, boundsDirty = false;
 		float boundTimer = 0.0f;
 	};
 	inline std::vector<std::unique_ptr<CellRoot>> g_roots;
@@ -152,6 +152,7 @@ namespace pe::render
 		if (CellRoot* r = FindRoot(cell)) {
 			Recycle(ns, r->dyn);
 			--r->dynCount;
+			r->boundsDirty = true;
 		} else {
 			Recycle(ns, nullptr);
 		}
@@ -187,9 +188,11 @@ namespace pe::render
 			if (r->decalsDirty) {
 				eng::UpdateDownward(r->decals);
 				r->decalsDirty = false;
+				r->boundsDirty = true;
 			}
 			r->boundTimer -= dt;
-			if ((r->dynCount > 0 || r->decalCount > 0) && r->boundTimer <= 0.0f) {
+			if ((r->dynCount > 0 || r->boundsDirty) && r->boundTimer <= 0.0f) {
+				r->boundsDirty = false;
 				r->boundTimer = 0.5f;
 				if (void* parent = eng::Parent(r->dyn)) eng::UpdateUpward(parent);
 			}

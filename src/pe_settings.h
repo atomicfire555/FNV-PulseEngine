@@ -17,6 +17,7 @@ namespace pe
 		// [General]
 		int enabled{ 1 };
 		int debugLevel{ 0 };
+		int performanceLog{ 1 };       // 10-second summaries in this test build, independent of per-hit tracing
 		// Feature switches
 		int gameTweaks{ 1 };
 		int particles{ 1 };
@@ -187,6 +188,8 @@ namespace pe
 		int maxParticles{ 1500 };      // [Performance] live drops at once
 		int maxDecals{ 1200 };         // [Performance] the plugin's own world decals at once
 		float decalLifetime{ 600.0f }; // [Performance] seconds a world splat stays (pools and walls have their own)
+		int busyThreshold{ 192 };     // resident decals before additional ordinary splats use the short lifetime
+		float busyLifetime{ 15.0f };
 		int vanillaHitPuff{ 1 };       // [VanillaBlood] 1 keeps the game's (or EVE's) flesh-hit puff, 0 hides it
 		int vanillaSprayDecals{ 0 };   // [VanillaBlood] 0 stops the game's blood spray decals on nearby walls and floors
 		int dbfMode{ 1 };              // [Compatibility] 1 hands overlapping features to Dynamic Bloodpool Framework
@@ -225,6 +228,7 @@ namespace pe
 		static const std::vector<Entry> entries{
 			PE_ENTRY("General", "bEnabled", kBool, enabled, 0, 1),
 			PE_ENTRY("Debug", "iLevel", kInt, debugLevel, 0, 1),
+			PE_ENTRY("Debug", "bPerformance", kBool, performanceLog, 0, 1),
 			PE_ENTRY("Debug", "iTestKey", kInt, testKey, 0, 255),
 			PE_ENTRY("GameTweaks", "bEnabled", kBool, gameTweaks, 0, 1),
 			PE_ENTRY("GameTweaks", "iMaxDecals", kInt, gameMaxDecals, 0, 2000),
@@ -288,9 +292,11 @@ namespace pe
 			PE_ENTRY("Performance", "iMaxDrops", kInt, maxParticles, 100, 4000),
 			PE_ENTRY("Performance", "iMaxDecals", kInt, maxDecals, 50, 4000),
 			PE_ENTRY("Performance", "fDecalLifetime", kFloat, decalLifetime, 10, 3600),
+			PE_ENTRY("Performance", "iBusyDecalThreshold", kInt, busyThreshold, 0, 4000),
+			PE_ENTRY("Performance", "fBusyDecalLifetime", kFloat, busyLifetime, 5, 3600),
 			PE_ENTRY("VanillaBlood", "iHitPuff", kInt, vanillaHitPuff, 0, 1),
 			PE_ENTRY("VanillaBlood", "bSprayDecals", kBool, vanillaSprayDecals, 0, 1),
-			PE_ENTRY("Compatibility", "iDynamicBloodpoolFramework", kInt, dbfMode, 0, 1),
+			PE_ENTRY("Compatibility", "iDynamicBloodpoolFramework", kInt, dbfMode, 0, 2),
 		};
 		return entries;
 	}

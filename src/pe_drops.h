@@ -433,9 +433,9 @@ namespace pe::drops
 				auto hit = eng::RayCastWorld(p.tested, p.pos, g_collisionLayer);
 				if (hit) {
 					const Vec3 normal = hit->hasNormal ? hit->normal : Normalize(-p.vel, { 0, 0, 1 });
+					p.dead = true;  // Splash can add particles and reallocate g_parts
 					if (hit->layer == eng::kL_Water) Splash(p, hit->pos);
 					else Paint(p, hit->pos, normal);
-					p.dead = true;
 					continue;
 				}
 				p.tested = p.pos;

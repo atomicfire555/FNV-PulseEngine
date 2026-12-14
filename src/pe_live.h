@@ -54,7 +54,6 @@ namespace pe::live
 		void* textureSet = nullptr;  // wound / gash: the in-memory texture set
 		IDirect3DTexture9* live = nullptr;
 		bool dynamicPool = false;  // created in D3DPOOL_DEFAULT (D3D9Ex): lock with DISCARD
-		std::vector<void*> patched;  // NiSourceTextures given the live texture
 		blood::Type blood = blood::Type::kRed;
 		std::uint32_t layout = 0b11100100;  // wall: which splatter each quarter shows, and mirroring
 		float pace = 1.0f;   // wall: run speed
@@ -70,6 +69,30 @@ namespace pe::live
 	inline bool g_broken = false;   // a fault turned live decals off for good
 	inline std::vector<std::uint8_t> g_pixels;
 	inline int g_uploadBudget = 0;
+	inline UInt32 g_scans = 0, g_uploads = 0, g_uploadFailures = 0;
+
+	// A burst can start many marks at once. Coalesce the full texture-list walks and
+	// retry at increasing intervals while the renderer streams in new textures.
+	struct ScanClock
+	{
+		double lastStart = 0.0, lastScan = -1.0, next = 0.0;
+		unsigned retries = 0;
+		bool Due(double now, double newest)
+		{
+			if (newest > lastStart) {
+				lastStart = newest;
+				next = lastScan + 0.16;
+				retries = 6;
+			}
+			if (!retries || now < next) return false;
+			lastScan = now;
+			next = now + 0.16 * (1u << (6 - retries));
+			--retries;
+			return true;
+		}
+	};
+	inline ScanClock g_scanClock;
+	inline bool g_deferred = false;
 	inline int g_nextWound = 0, g_currentWound = 0, g_nextPool = 0, g_nextWall = 0, g_nextGash = 0, g_currentGash = 0;
 
 	// Impacts whose decal is a live slot, with the texture set and decal size they had.
@@ -209,7 +232,7 @@ namespace pe::live
 		const std::uint32_t second = std::min(first + 1, sheet.frames - 1);
 		const std::int32_t weight = static_cast<std::int32_t>((clamped - static_cast<float>(first)) * 256.0f + 0.5f);
 		const std::uint8_t* a = Frame(sheet, first);
-		const std::uint8_t* b = Frame(sheet, second);
+		const std::uint8_t* b = weight ? Frame(sheet, second) : a;
 		const blood::TintTables* tables = blood::TablesFor(bloodType);
 		const bool turned = std::fabs(angle) > 0.001f;
 		const bool shuffled = layout != 0b11100100;
@@ -279,25 +302,37 @@ namespace pe::live
 		}
 	}
 
-	// Writes g_pixels into the slot's live texture.
-	inline bool WriteLive(Slot& s, std::uint32_t size)
+	// Writes one BGRA frame into the slot's live texture.
+	inline bool WriteLive(Slot& s, std::uint32_t size, const std::uint8_t* pixels)
 	{
 		if (!s.live) return false;
 		D3DLOCKED_RECT rect{};
 		if (FAILED(s.live->LockRect(0, &rect, nullptr, s.dynamicPool ? D3DLOCK_DISCARD : 0)) || !rect.pBits) return false;
 		const std::size_t row = static_cast<std::size_t>(size) * 4;
 		for (std::uint32_t y = 0; y < size; ++y)
-			std::memcpy(static_cast<std::uint8_t*>(rect.pBits) + static_cast<std::size_t>(rect.Pitch) * y, g_pixels.data() + row * y, row);
-		s.live->UnlockRect(0);
-		return true;
+			std::memcpy(static_cast<std::uint8_t*>(rect.pBits) + static_cast<std::size_t>(rect.Pitch) * y, pixels + row * y, row);
+		return SUCCEEDED(s.live->UnlockRect(0));
 	}
 
-	inline void Upload(Slot& s, float position)
+	inline bool Upload(Slot& s, float position)
 	{
 		const Sheet& sheet = SheetOf(s);
 		const float angle = s.kind == Kind::kGash ? s.tilt : ((s.kind == Kind::kWound && s.drip) ? S().liveDripAngle / 57.2958f : 0.0f);
-		BuildFrame(sheet, position, angle, s.kind == Kind::kWall ? s.layout : 0b11100100u, s.blood);
-		WriteLive(s, sheet.size);
+		const auto layout = s.kind == Kind::kWall ? s.layout : 0b11100100u;
+		const std::uint8_t* pixels;
+		if (s.blood == blood::Type::kRed && layout == 0b11100100u && std::fabs(angle) <= 0.001f && position == std::floor(position)) {
+			pixels = Frame(sheet, static_cast<UInt32>(position));
+		} else {
+			BuildFrame(sheet, position, angle, layout, s.blood);
+			pixels = g_pixels.data();
+		}
+		--g_uploadBudget;
+		if (!WriteLive(s, sheet.size, pixels)) {
+			++g_uploadFailures;
+			return false;
+		}
+		++g_uploads;
+		return true;
 	}
 
 	// Gives a slot texture found in the texture list the slot's live texture.
@@ -309,12 +344,11 @@ namespace pe::live
 		if (!texData) { ++g_notReady; return; }  // not prepared by the renderer yet: a later scan catches it
 		auto*& d3d = eng::At<IDirect3DBaseTexture9*>(texData, 0x64);
 		if (!d3d) { ++g_notReady; return; }
-		if (d3d == s.live) {
-			if (std::find(s.patched.begin(), s.patched.end(), niTexture) == s.patched.end()) s.patched.push_back(niTexture);
-			return;
-		}
+		if (d3d == s.live) return;
 		const Sheet& sheet = SheetOf(s);
 		if (!s.live) {
+			if (!s.started || s.started > g_now) return;
+			if (g_uploadBudget <= 0) { g_deferred = true; return; }
 			IDirect3DDevice9* device = nullptr;
 			if (FAILED(d3d->GetDevice(&device)) || !device) return;
 			IDirect3DTexture9* tex = nullptr;
@@ -330,10 +364,16 @@ namespace pe::live
 				return;
 			}
 			s.live = tex;
-			// Until the slot is used: its last frame, a finished mark, rather than nothing.
-			BuildFrame(sheet, static_cast<float>(sheet.frames - 1), 0.0f, 0b11100100u, blood::Type::kRed);
-			WriteLive(s, sheet.size);
-			s.drawn = static_cast<float>(sheet.frames - 1);
+			// Seed once. Step will continue from here on the same animation clock.
+			const float seed = 0.0f;
+			if (!Upload(s, seed)) {
+				tex->Release();
+				s.live = nullptr;
+				s.dynamicPool = false;
+				return;
+			}
+			s.primed = s.started;
+			s.drawn = seed;
 		}
 		s.live->AddRef();  // the engine's reference; it releases it with the texture
 		IDirect3DBaseTexture9* old = d3d;
@@ -342,7 +382,6 @@ namespace pe::live
 		eng::At<UInt32>(texData, 0x10) = sheet.size;
 		eng::At<UInt32>(texData, 0x68) = 1;  // mip levels
 		old->Release();
-		if (std::find(s.patched.begin(), s.patched.end(), niTexture) == s.patched.end()) s.patched.push_back(niTexture);
 		static int logged = 0;
 		if (logged++ < 12) PE_LOG("live decals: %s is live (%ux%u%s)", s.tail.c_str(), sheet.size, sheet.size, s.dynamicPool ? ", dynamic" : "");
 	}
@@ -384,10 +423,10 @@ namespace pe::live
 				if (g_seenPaths.size() < 24) g_seenPaths.emplace_back(std::string(path, n), field);
 			}
 			if (n < 24 || n >= 520 || ctx.count >= 128) return;
-			for (int i = 0; i < ctx.count; ++i)
-				if (ctx.found[i] == tex) return;  // matched through its other path
+			// Filter before searching the matches. The two fields are visited consecutively.
 			const char* end = path + n;
-			if (_stricmp(end - 6, "_d.dds") != 0) return;
+			if (end[-6] != '_' || _stricmp(end - 6, "_d.dds") != 0) return;
+			if (ctx.count && ctx.found[ctx.count - 1] == tex) return;
 			char lower[64];
 			const std::size_t m = std::min<std::size_t>(n, sizeof(lower) - 1);
 			const char* from = end - m;
@@ -431,6 +470,9 @@ namespace pe::live
 	{
 		__try {
 			ScanList(ctx);
+			// Keep each matched NiTexture alive from the end of the locked walk
+			// until its D3D work finishes outside the lock.
+			for (int i = 0; i < ctx.count; ++i) eng::IncRef(ctx.found[i]);
 			return true;
 		} __except (EXCEPTION_EXECUTE_HANDLER) {
 			return false;
@@ -462,8 +504,7 @@ namespace pe::live
 		if (g_now < s.started) return;  // a wall slot's own extra wait
 		if (t <= 0.0f || s.primed != s.started) {
 			if (s.primed != s.started) {
-				--g_uploadBudget;
-				Upload(s, 0.0f);
+				if (g_uploadBudget <= 0 || !Upload(s, 0.0f)) return;
 				s.primed = s.started;
 				s.drawn = 0.0f;
 			}
@@ -474,9 +515,7 @@ namespace pe::live
 		const float pace = s.kind == Kind::kWall ? s.pace : 1.0f;
 		const float position = std::min(last, std::floor(t * pace / std::max(0.1f, seconds) * last * 4.0f) / 4.0f);
 		if (position != s.drawn) {
-			if (g_uploadBudget <= 0) return;
-			--g_uploadBudget;
-			Upload(s, position);
+			if (g_uploadBudget <= 0 || !Upload(s, position)) return;
 			s.drawn = position;
 		}
 		if (position >= last) s.shown = s.started;
@@ -485,29 +524,34 @@ namespace pe::live
 	inline void UpdateFrame()
 	{
 		if (!g_on || g_broken) return;
-		// Find slot textures the engine has loaded since the last look: every 10 frames, and on the
-		// frame right after a mark was started.
-		static double lastStart = -1.0;
-		bool scan = (g_frame % 10) == 0;
+		const Settings& st = S();
+		g_uploadBudget = st.liveDecalUploadsPerFrame;
+		double newest = 0.0;
 		for (const Slot& s : g_slots)
-			if (s.started > lastStart && s.started <= g_now) { scan = true; lastStart = std::max(lastStart, s.started); }
-		if (scan) {
+			if (s.started <= g_now) newest = std::max(newest, s.started);
+		if (g_scanClock.Due(g_now, newest)) {
+			++g_scans;
+			g_deferred = false;
 			ScanContext ctx;
 			if (!GuardedScan(ctx)) {
 				g_broken = true;
 				PE_ERROR("live decals: reading the texture list faulted; animated decals are off for this session");
 				return;
 			}
-			for (int i = 0; i < ctx.count; ++i)
-				if (!GuardedPatch(g_slots[ctx.slot[i]], ctx.found[i])) {
+			for (int i = 0; i < ctx.count; ++i) {
+				if (!g_broken && !GuardedPatch(g_slots[ctx.slot[i]], ctx.found[i])) {
 					g_broken = true;
 					PE_ERROR("live decals: patching %s faulted; animated decals are off for this session", g_slots[ctx.slot[i]].tail.c_str());
-					return;
 				}
+				eng::Release(ctx.found[i]);
+			}
+			if (g_broken) return;
+			if (g_deferred && g_now - g_scanClock.lastStart < 8.0) {
+				g_scanClock.next = g_now + 0.16;
+				g_scanClock.retries = 5;
+			}
 		}
 		LogListStats();
-		const Settings& st = S();
-		g_uploadBudget = st.liveDecalUploadsPerFrame > 0 ? st.liveDecalUploadsPerFrame : 1 << 30;
 		const auto family = [&](int base, int count, float delay, float seconds, bool spreadNow) {
 			for (int n = 0; n < count; ++n) Step(g_slots[base + (n + static_cast<int>(g_frame)) % count], delay, seconds, spreadNow);
 		};
@@ -673,7 +717,7 @@ namespace pe::live
 			s.index = i;
 			char tail[96];
 			sprintf_s(tail, "pulseengine\\live\\%s%02d_d.dds", stem, i);
-			s.tail = tail;
+			s.tail = Lower(tail);  // ScanList normalizes incoming paths before the byte comparison.
 			g_slots.push_back(std::move(s));
 			++made;
 		}
@@ -734,12 +778,15 @@ namespace pe::live
 	// Loading a save restarts every animation from its finished frame.
 	inline void Reset()
 	{
+		g_scanClock = ScanClock{};
+		g_listStats = ListStats{};
+		g_notReady = g_scans = g_uploads = g_uploadFailures = 0;
 		for (Slot& s : g_slots) {
 			s.started = 0.0;
 			s.keepUntil = 0.0;
 			s.owner = 0;
 			s.drip = false;
-			s.patched.clear();  // the textures may be reloaded; the next scan finds them again
+			s.primed = s.shown = -1.0;
 		}
 	}
 }

@@ -283,19 +283,50 @@ namespace pe::proj
 	// DecalManager +0x08: its decals (first, last, count; node: next, prev, data).
 	inline UInt32 DecalCount(void* mgr) { return eng::At<UInt32>(mgr, 0x10); }
 
-	// The decals one call just made: the last `n` of the manager's list.
-	inline void NewDecals(void* mgr, UInt32 n, std::vector<void*>& out)
+	// The game owns these objects. Drop expired handles without dereferencing them.
+	// Even before expiry verify the node, object and lifetime before ending a capped mark.
+	struct OwnedDecal
 	{
-		void* node = eng::At<void*>(mgr, 0x0C);  // last
-		for (UInt32 i = 0; i < n && node; ++i, node = eng::At<void*>(node, 0x04))
-			if (void* d = eng::At<void*>(node, 0x08)) out.push_back(d);
+		void* node;
+		void* decal;
+		TESObjectCELL* cell;
+		float life;
+		double until;
+	};
+	inline std::unordered_map<std::uint64_t, std::deque<OwnedDecal>> g_ownedDecals;
+	inline double g_pruneAt = 0.0;
+	inline void PruneDecals(TESObjectCELL* detached = nullptr)
+	{
+		if (g_ownedDecals.empty() || (!detached && g_now < g_pruneAt)) return;
+		if (!detached) g_pruneAt = g_now + 5.0;
+		for (auto it = g_ownedDecals.begin(); it != g_ownedDecals.end();) {
+			auto& q = it->second;
+			q.erase(std::remove_if(q.begin(), q.end(), [detached](const OwnedDecal& d) {
+				return d.until <= g_now || (detached && d.cell == detached);
+			}), q.end());
+			if (q.empty()) it = g_ownedDecals.erase(it);
+			else ++it;
+		}
 	}
-	inline bool IsLiveDecal(void* mgr, void* decal)
+
+	inline bool IsLiveDecal(void* mgr, const OwnedDecal& d)
 	{
+		if (d.until <= g_now) return false;
 		int guard = 0;
 		for (void* node = eng::At<void*>(mgr, 0x08); node && guard < 20000; node = eng::At<void*>(node, 0x00), ++guard)
-			if (eng::At<void*>(node, 0x08) == decal) return true;
+			if (node == d.node) return eng::At<void*>(node, 0x08) == d.decal && eng::At<float>(d.decal, 0x08) == d.life;
 		return false;
+	}
+
+	// Performance samples include the whole game decal list, even when no drops land.
+	inline int SampleDecalCount()
+	{
+		__try {
+			void* mgr = DecalManager();
+			return mgr ? static_cast<int>(DecalCount(mgr)) : -1;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return -1;
+		}
 	}
 
 	// Terrain: the land under a point, its geometry under the point, and a BGSDecalNode beside it
@@ -352,8 +383,6 @@ namespace pe::proj
 		ThisStdCall<void>(0xE98FA0, &pick);
 		return ResolveDecalGeometry(best);
 	}
-
-	inline std::unordered_map<std::uint64_t, std::deque<void*>> g_ownedDecals;
 
 	inline int ShapeIndex(decals::Shape shape, int variant)
 	{
@@ -427,19 +456,23 @@ namespace pe::proj
 			return true;
 		}
 		g_stats.decalMade += after - before;
-		std::vector<void*> made;
-		NewDecals(mgr, after - before, made);
-		for (void* decal : made) eng::At<float>(decal, 0x08) = rq.life > 0.0f ? rq.life : S().decalLifetime;
-		// Each actor keeps only so many of each kind: a new one ends that actor's oldest.
-		if (rq.limited && rq.owner) {
-			const std::uint64_t key = (static_cast<std::uint64_t>(rq.owner) << 8) | static_cast<std::uint64_t>(rq.ownerKind);
-			auto& q = g_ownedDecals[key];
-			for (void* decal : made) q.push_back(decal);
+		// The last (after - before) nodes were just added. No per-impact scratch vector.
+		const std::uint64_t key = (static_cast<std::uint64_t>(rq.owner) << 8) | static_cast<std::uint64_t>(rq.ownerKind);
+		auto* q = rq.limited && rq.owner ? &g_ownedDecals[key] : nullptr;
+		void* node = eng::At<void*>(mgr, 0x0C);
+		for (UInt32 i = before; i < after && node; ++i, node = eng::At<void*>(node, 0x04)) {
+			if (void* decal = eng::At<void*>(node, 0x08)) {
+				const float life = decals::SplatLifetime(rq.life, i);
+				eng::At<float>(decal, 0x08) = life;
+				if (q) q->push_back({ node, decal, rq.cell, life, g_now + life });
+			}
+		}
+		if (q) {
 			const int cap = decals::CapFor(rq.ownerKind);
-			while (cap > 0 && static_cast<int>(q.size()) > cap) {
-				void* old = q.front();
-				q.pop_front();
-				if (IsLiveDecal(mgr, old)) eng::At<float>(old, 0x10) = eng::At<float>(old, 0x08) + 1.0f;  // the engine removes it
+			while (cap > 0 && static_cast<int>(q->size()) > cap) {
+				const OwnedDecal old = q->front();
+				q->pop_front();
+				if (IsLiveDecal(mgr, old)) eng::At<float>(old.decal, 0x10) = old.life + 1.0f;
 			}
 		}
 		return true;
@@ -469,9 +502,11 @@ namespace pe::proj
 	}
 
 	// Pulse Engine's landing (PaintLanding), from an engine projectile's impact.
-	inline void ProcessLandings()
+	inline void ProcessLandings(int& rayBudget)
 	{
-		std::vector<Landing> landings;
+		PruneDecals();
+		if (g_landings.empty()) return;
+		static std::vector<Landing> landings;
 		landings.swap(g_landings);
 		for (const Landing& l : landings) {
 			++g_stats.landings;
@@ -510,16 +545,22 @@ namespace pe::proj
 				++g_stats.onActor;
 				continue;
 			}
+			// Drips and splash crowns never paint. Skip their surface probes.
+			if (p.kind == drops::Kind::kDrip || p.kind == drops::Kind::kSplash) continue;
 			++g_stats.painted;
 			// The surface: a short ray along the drop's path, else the contact normal, else facing it.
 			Vec3 normal = -live.dir;
 			const float cl = Length(l.contact);
 			if (cl > 0.5f && cl < 1.5f) normal = l.contact * (1.0f / cl);
-			if (auto h = eng::RayCastOnce(l.pos - live.dir * 6.0f, l.pos + live.dir * 6.0f, g_collisionLayer, true); h && h->hasNormal) normal = h->normal;
+			if (rayBudget > 6) {  // reserve enough for PlacePending to run even in a burst
+				--rayBudget;
+				if (auto h = eng::RayCastOnce(l.pos - live.dir * 6.0f, l.pos + live.dir * 6.0f, g_collisionLayer, true); h && h->hasNormal) normal = h->normal;
+			}
 			if (Dot(normal, live.dir) > 0.0f) normal = -normal;
 			drops::g_landingOnObject = l.hit != 0;
 			drops::Paint(p, l.pos, normal);
 		}
+		landings.clear();
 	}
 
 	// Every 10 s while anything happened, at [Debug] iLevel=1.
@@ -541,5 +582,7 @@ namespace pe::proj
 		g_live.clear();
 		g_landings.clear();
 		g_ownedDecals.clear();
+		g_pruneAt = g_statsAt = g_now;
+		g_stats = Stats{};
 	}
 }
