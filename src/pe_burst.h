@@ -35,6 +35,14 @@ namespace pe::burst
 			for (unsigned n = 0; n < count; ++n) {
 				const Hit& old = recent[(head + recent.size() - n - 1) % recent.size()];
 				const std::uint32_t elapsed = hit.tick - old.tick;  // DWORD clock wraps
+				// A delayed callback can lose both the projectile and part but
+				// retain the exact hit coordinates. Never merge two identified rounds.
+				if (elapsed <= 150 && hit.ranged && old.ranged && !hit.projectile &&
+					old.projectile && hit.location < 0 && old.location >= 0 &&
+					Similar(hit, old) && Dist2(hit.pos, old.pos) == 0.0f) {
+					hit.rescued = false;
+					return true;
+				}
 				if (elapsed >= 100 || !Similar(hit, old)) continue;
 				if (hit.projectile && old.projectile) {
 					if (hit.projectile == old.projectile) {

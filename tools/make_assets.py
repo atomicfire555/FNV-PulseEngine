@@ -418,7 +418,7 @@ def main():
         rgba[..., 3] = SPECULAR_MASK
         return rgba
     soak_n, _ = ink_spread.wet_maps()
-    save_dds('Live/Soak_n.dds', wet(soak_n, ink_spread.SIZE, SOAK_SIZE))
+    wound_normal = save_dds('Live/Soak_n.dds', wet(soak_n, ink_spread.SIZE, SOAK_SIZE))
     save_dds('Live/Gash_n.dds', wet(soak_n, ink_spread.SIZE, GASH_SIZE))
     pool_n, _ = blood_pool.wet_maps()
     pool_normal = save_dds('Live/Pool_n.dds', wet(pool_n, blood_pool.SIZE, POOL_SIZE))
@@ -427,7 +427,8 @@ def main():
     # Each slot's own file. The plugin swaps in a live texture of its own; until then (or if it
     # cannot) the file shows the finished mark, so nothing is ever missing.
     for i in range(WOUND_SLOTS):
-        save_dds('Live/Wound%02d_d.dds' % i, soak[-1])
+        diffuse = save_dds('Live/Wound%02d_d.dds' % i, soak[-1])
+        decal_nif('Decals/LiveWound%02d.nif' % i, diffuse, wound_normal, volatile=True, geometry=grid(8), radius=1.6)
     for i in range(GASH_SLOTS):
         save_dds('Live/Gash%02d_d.dds' % i, cuts[-1])
     for i in range(POOL_SLOTS):

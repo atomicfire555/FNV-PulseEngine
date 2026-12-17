@@ -81,6 +81,30 @@ or hides the game's or EVE's puff).
 - Mods that change the vanilla flesh impacts' decals: the live wounds take over those impacts' texture
   sets in memory (and put them back when switched off).
 
+## 1.0.3 surface wound test
+
+Install the complete artifact with PulseEngine.esp enabled. For this test, leave earlier Pulse Engine
+versions and comparison INIs disabled. Keep the same renderer settings between runs.
+
+With animated bullet holes on, `[AnimatedDecals] bSurfaceWounds=1` draws a separate mesh for player
+gun hits. It uses the existing wound slot and ordinary per-pixel lighting. Native placement still runs,
+so two marks can overlap. Set this option to 0 to disable the extra mesh without disabling animation.
+The mesh and actor are kept separate and nothing is added to the save.
+
+- The plugin finds a nearby facing triangle on the posed body or clothing, then binds the wound
+  grid to that skin partition. A seam can cut off an edge. If CPU geometry is unavailable, a
+  named bone can approximate the contact. This fallback can float or clip during movement.
+- Work is limited to three new projections per frame, eight active marks per actor and 32 total.
+  The oldest extra mesh is retired at the cap. They expire with the skin lifetime (180 seconds if
+  set to zero), when the model or cell changes, on disabling the feature, or on a load.
+- With wound tracing enabled, `wound/surface bound` indicates that a fitted mesh was attached.
+  `bone` indicates an approximate attachment. The log reports skips and releases too. Neither
+  attachment result establishes what the player saw. Native scene counts exclude the extra meshes.
+- A repeat callback missing both projectile ID and part within 150 ms is filtered only when it
+  matches a prior identified gun hit exactly in position, target, attacker, weapon, damage and flags.
+  The short fallback for other missing IDs is unchanged.
+- Run the portable checks by compiling tests/surface.cpp and tests/burst.cpp separately as C++17.
+
 ## 1.0.2 automatic weapon test
 
 The hit filter distinguishes separate projectile references even if two impacts have the same

@@ -56,6 +56,20 @@ int main()
 	assert(!f.Duplicate(wrap) && f.Duplicate(after));
 	f = {};
 	assert(!f.Duplicate(after));
+	for (unsigned lag : {31u, 47u, 109u, 150u, 151u}) {
+		f = {};
+		Hit first = Shot(8, 10), copy = Shot(0, 10 + lag);
+		copy.location = -1;
+		assert(!f.Duplicate(first));
+		assert(f.Duplicate(copy) == (lag <= 150));
+		Hit bullet = Shot(9, 11 + lag);
+		assert(!f.Duplicate(bullet));
+	}
+	f = {};
+	Hit original = Shot(42, 0), otherPart = Shot(0, 35);
+	otherPart.location = -1;
+	otherPart.pos.x += 0.1f;
+	assert(!f.Duplicate(original) && !f.Duplicate(otherPart));
 	Batch batch;
 	assert(batch.Begin(120, 5));
 	assert(!batch.Begin(120, 6) && batch.slot == 5);

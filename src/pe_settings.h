@@ -23,6 +23,7 @@ namespace pe
 		int gameTweaks{ 1 };
 		int particles{ 1 };
 		int bulletHoles{ 1 };
+		int surfaceWounds{ 1 };
 		int deathStreams{ 1 };
 		int deathStreamDecals{ 1 };
 		int stumpStreams{ 1 };
@@ -264,6 +265,7 @@ namespace pe
 			PE_ENTRY("AnimatedDecals", "fHeavySplatChance", kFloat, heavySplatPercent, 0, 50),
 			PE_ENTRY("AnimatedDecals", "bWallDrips", kBool, wallDrips, 0, 1),
 			PE_ENTRY("AnimatedDecals", "bBulletHoles", kBool, bulletHoles, 0, 1),
+			PE_ENTRY("AnimatedDecals", "bSurfaceWounds", kBool, surfaceWounds, 0, 1),
 			PE_ENTRY("BloodStreams", "bDeathStreams", kBool, deathStreams, 0, 1),
 			PE_ENTRY("BloodStreams", "iMaxStreams", kInt, deathMaxStreams, 1, 12),
 			PE_ENTRY("BloodStreams", "fDeathDuration", kFloat, deathSecondsMax, 1, 15),

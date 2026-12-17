@@ -45,10 +45,11 @@
 #include "pe_proj.h"
 #include "pe_vanilla.h"
 #include "pe_wound_trace.h"
+#include "pe_surface.h"
 
 IDebugLog gLog("PulseEngine.log");
 
-#define PE_VERSION 0x00010002  // 1.0.2 burst wound test
+#define PE_VERSION 0x00010003  // 1.0.3 surface wound test
 
 namespace
 {
@@ -213,6 +214,7 @@ namespace
 		const bool shared = live::g_woundBatch.slot >= 0 && live::g_woundBatch.frame == g_frame;
 		const int slot = live::OnBloodyHit(victim->refID, b);
 		woundtrace::Event(e, slot < 0 ? "original" : (shared ? "shared" : "started"), slot, root);
+		surface::Place(victim, e, normal, slot);
 		drops::Spray(src, point, dir, normal);
 		if (alive) {
 			streams::RememberWound(victim, point, normal);
@@ -357,6 +359,7 @@ namespace
 	{
 		drops::ReleaseAll();
 		proj::ReleaseAll();
+		surface::Clear();
 		decals::ReleaseAll();
 		water::ReleaseAll();
 		melee::ReleaseAll();
@@ -387,6 +390,7 @@ namespace
 		const bool nodeAlive = m.newState == 4;  // detaching: the scene graph still exists
 		proj::PruneDecals(m.cell);
 		drops::OnCellDetach(m.cell);
+		surface::Clear(m.cell);
 		decals::OnCellDetach(m.cell);
 		water::OnCellDetach(m.cell);
 		melee::OnCellDetach(m.cell);
@@ -431,6 +435,7 @@ namespace
 			deaths.swap(g_deathQueue);
 			limbs.swap(g_limbQueue);
 		}
+		surface::Update();
 		if (S().enabled) {
 			for (UInt32 id : deaths)
 				if (!g_deathTime.count(id)) g_deathTime[id] = g_now;
@@ -525,8 +530,8 @@ namespace
 		case NVSEMessagingInterface::kMessage_NewGame:
 			ReleaseEverything();
 			g_inGame = true;
-			PE_LOG("wound/test 1.0.2 trace=%d animated=%d slots=%d VegasShadersModule=%d",
-				S().woundTrace, live::WoundsActive() ? 1 : 0, live::g_woundCount, GetModuleHandleA("VegasShaders.dll") ? 1 : 0);
+			PE_LOG("wound/test 1.0.3 trace=%d animated=%d slots=%d VegasShadersModule=%d surface=%d",
+				S().woundTrace, live::WoundsActive() ? 1 : 0, live::g_woundCount, GetModuleHandleA("VegasShaders.dll") ? 1 : 0, S().surfaceWounds);
 			vanilla::RecheckSwitches();
 			if (proj::g_haveShowOff && !ListenToImpacts()) PE_ERROR("ShowOff NVSE's OnProjectileImpact could not be listened to again after loading");
 			break;
