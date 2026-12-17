@@ -224,10 +224,10 @@ namespace pe::surface
 			for (Face t : chosen) {
 				const Vec3 a = selected[t.a].p - hit.at, b = selected[t.b].p - hit.at, c = selected[t.c].p - hit.at;
 				const float limit = size * 0.85f;
-				const auto far = [limit](float x, float y, float z) {
+				const auto beyondPatch = [limit](float x, float y, float z) {
 					return (x > limit && y > limit && z > limit) || (x < -limit && y < -limit && z < -limit);
 				};
-				if (far(a.x,b.x,c.x) || far(a.y,b.y,c.y) || far(a.z,b.z,c.z)) continue;
+				if (beyondPatch(a.x,b.x,c.x) || beyondPatch(a.y,b.y,c.y) || beyondPatch(a.z,b.z,c.z)) continue;
 				add(t);
 				if (!--budget) break;
 			}
