@@ -509,6 +509,7 @@ namespace
 		case NVSEMessagingInterface::kMessage_NewGame:
 			ReleaseEverything();
 			g_inGame = true;
+			vanilla::RecheckSwitches();
 			if (proj::g_haveShowOff && !ListenToImpacts()) PE_ERROR("ShowOff NVSE's OnProjectileImpact could not be listened to again after loading");
 			break;
 		case NVSEMessagingInterface::kMessage_PreLoadGame:

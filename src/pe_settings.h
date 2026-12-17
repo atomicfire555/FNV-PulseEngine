@@ -96,7 +96,7 @@ namespace pe
 		// [GameTweaks] the game's own caps while the mod runs; 0 leaves one as it is
 		int gameMaxDecals{ 1000 };
 		int gameMaxSkinDecals{ 600 };
-		int gameMaxSkinDecalsPerActor{ 150 };
+		int gameMaxSkinDecalsPerActor{ 50 };  // kept under the per-frame limit, as the engine expects
 		int gameMaxDecalsPerFrame{ 150 };
 		int gameMaxSkinDecalsPerFrame{ 64 };
 		float gameSkinDecalLifetime{ 180.0f };

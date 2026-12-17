@@ -17,7 +17,7 @@ namespace pe::vanilla
 	{
 		UInt32 address;
 		const char* name;
-		char kind;      // 'u', 'i', 'f'
+		char kind;      // 'u', 'i', 'f', 'b'
 		bool raiseOnly; // never lowers the game's own value
 		UInt32 original = 0;
 		bool checked = false, valid = false;
@@ -31,6 +31,13 @@ namespace pe::vanilla
 		{ 0x11C5874, "fDecalLifetime", 'f', false },
 		{ 0x11C7428, "fDecalLOD2", 'f', true },
 		{ 0x11C7344, "fSkinnedDecalLOD2", 'f', true },
+		// Wounds on bodies need all three switches on. Some launcher presets and INI guides turn them
+		// off; with any one off, neither the game's wounds nor Pulse Engine's live ones appear.
+		{ 0x11C5834, "bDecals", 'b', true },
+		{ 0x11C58BC, "bSkinnedDecals", 'b', true },
+		{ 0x11C76F8, "bDecalsOnSkinnedGeometry", 'b', true },
+		{ 0x11C7588, "fSkinnedDecalLOD0", 'f', true },
+		{ 0x11C72FC, "fSkinnedDecalLOD1", 'f', true },
 	};
 	inline Tweak g_sprayDecals{ 0x11C5818, "fSprayDecalsDistance", 'f', false };
 
@@ -65,6 +72,9 @@ namespace pe::vanilla
 			std::memcpy(&orig, &t.original, 4);
 			if (t.raiseOnly) v = std::max(v, orig);
 			std::memcpy(&bits, &v, 4);
+		} else if (t.kind == 'b') {
+			// A bool setting is its low byte; leave the other three as they are.
+			bits = (t.original & ~0xFFu) | ((value > 0.0f || (t.raiseOnly && (t.original & 0xFF))) ? 1u : 0u);
 		} else {
 			UInt32 v = static_cast<UInt32>(std::max(0.0f, value));
 			if (t.raiseOnly) v = std::max(v, t.original);
@@ -81,7 +91,9 @@ namespace pe::vanilla
 		const Settings& s = S();
 		const bool on = s.enabled && s.gameTweaks;
 		const float values[] = { static_cast<float>(s.gameMaxDecals), static_cast<float>(s.gameMaxSkinDecals), static_cast<float>(s.gameMaxSkinDecalsPerActor),
-			static_cast<float>(s.gameMaxDecalsPerFrame), static_cast<float>(s.gameMaxSkinDecalsPerFrame), s.gameSkinDecalLifetime, s.gameDecalDistance, s.gameDecalDistance };
+			static_cast<float>(s.gameMaxDecalsPerFrame), static_cast<float>(s.gameMaxSkinDecalsPerFrame), s.gameSkinDecalLifetime, s.gameDecalDistance, s.gameDecalDistance,
+			1.0f, 1.0f, 1.0f, 3200.0f, 6400.0f };
+		static_assert(sizeof(values) / sizeof(values[0]) == 13, "one value per tweak");
 		for (std::size_t i = 0; i < g_tweaks.size(); ++i) {
 			// 0 leaves a limit as the game has it.
 			if (on && values[i] > 0.0f) Write(g_tweaks[i], values[i]);
@@ -167,16 +179,43 @@ namespace pe::vanilla
 		live::ApplyToggles();
 	}
 
-	inline void LogTweaks()
+	inline std::string ShowBits(const Tweak& t, UInt32 bits)
+	{
+		char buf[32];
+		if (t.kind == 'f') {
+			float v;
+			std::memcpy(&v, &bits, 4);
+			sprintf_s(buf, "%.1f", v);
+		} else if (t.kind == 'b') {
+			sprintf_s(buf, "%u", bits & 0xFF);
+		} else {
+			sprintf_s(buf, "%u", bits);
+		}
+		return buf;
+	}
+
+	// Always logged (iLevel 0 too): what the game had and what it has now, so a setting that some INI
+	// or mod keeps at 0 shows up in a bug report.
+	inline void LogTweaks(const char* when = "at startup")
 	{
 		for (auto& t : g_tweaks) {
 			if (!Check(t)) continue;
-			if (t.kind == 'f') {
-				float v;
-				std::memcpy(&v, &eng::SettingBits(t.address), 4);
-				PE_TRACE("game tweak %s = %.1f", t.name, v);
-			} else {
-				PE_TRACE("game tweak %s = %u", t.name, eng::SettingBits(t.address));
+			const UInt32 now = eng::SettingBits(t.address);
+			if (now == t.original) PE_LOG("game setting %s = %s (%s)", t.name, ShowBits(t, now).c_str(), when);
+			else PE_LOG("game setting %s = %s (%s; the game had %s)", t.name, ShowBits(t, now).c_str(), when, ShowBits(t, t.original).c_str());
+		}
+	}
+
+	// After a save loads: if anything put a wound switch back to 0 since startup, say so and switch it on again.
+	inline void RecheckSwitches()
+	{
+		if (!S().enabled || !S().gameTweaks) return;
+		for (auto& t : g_tweaks) {
+			if (t.kind != 'b' || !Check(t)) continue;
+			UInt32& bits = eng::SettingBits(t.address);
+			if ((bits & 0xFF) == 0) {
+				PE_ERROR("game setting %s was switched off again after startup (another mod or a script); switching it back on", t.name);
+				bits = 1;
 			}
 		}
 	}
