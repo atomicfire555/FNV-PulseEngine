@@ -18,6 +18,7 @@
 #include <unordered_set>
 
 #include "pe_blood.h"
+#include "pe_burst.h"
 #include "pe_settings.h"
 
 #include <d3d9.h>
@@ -92,6 +93,7 @@ namespace pe::live
 		}
 	};
 	inline ScanClock g_scanClock;
+	inline burst::Batch g_woundBatch;
 	inline bool g_deferred = false;
 	inline int g_nextWound = 0, g_currentWound = 0, g_nextPool = 0, g_nextWall = 0, g_nextGash = 0, g_currentGash = 0;
 
@@ -594,9 +596,10 @@ namespace pe::live
 	// slot, so that slot's animation starts now and the impacts move on to the next slot. (Pulse
 	// Engine does both just before the engine paints, from its impact hook; here hits arrive a frame
 	// later through xNVSE's OnHit, so the order is turned round.) Hits in one frame share a slot.
-	inline void OnBloodyHit(UInt32 actor, blood::Type bloodType)
+	inline int OnBloodyHit(UInt32 actor, blood::Type bloodType)
 	{
-		if (!WoundsActive()) return;
+		if (!WoundsActive()) return -1;
+		if (!g_woundBatch.Begin(g_frame, g_currentWound)) return g_woundBatch.slot;
 		Slot& cur = g_slots[g_woundBase + g_currentWound];
 		if (cur.started != g_now) {
 			cur.drip = false;
@@ -611,6 +614,7 @@ namespace pe::live
 			index = (g_nextWound++) % g_woundCount;
 		g_currentWound = index;
 		PointImpacts(g_woundImpacts, g_slots[g_woundBase + index].textureSet, S().woundSize);
+		return g_woundBatch.slot;
 	}
 
 	// The actor was just killed: its newest wound, if recent, turns into a dripper.
@@ -782,6 +786,7 @@ namespace pe::live
 	inline void Reset()
 	{
 		g_scanClock = ScanClock{};
+		g_woundBatch = burst::Batch{};
 		g_listStats = ListStats{};
 		g_notReady = g_scans = g_uploads = g_uploadFailures = 0;
 		for (Slot& s : g_slots) {

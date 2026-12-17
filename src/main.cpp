@@ -44,10 +44,11 @@
 #include "pe_melee.h"
 #include "pe_proj.h"
 #include "pe_vanilla.h"
+#include "pe_wound_trace.h"
 
 IDebugLog gLog("PulseEngine.log");
 
-#define PE_VERSION 0x00010001  // 1.0.1 performance test
+#define PE_VERSION 0x00010002  // 1.0.2 burst wound test
 
 namespace
 {
@@ -62,13 +63,9 @@ namespace
 	// ---------------------------------------------------------------------------------------------
 	// Events from xNVSE (any thread): copy only
 	// ---------------------------------------------------------------------------------------------
-	struct HitEvent
-	{
-		UInt32 victim = 0, attacker = 0, weapon = 0;
-		Vec3 pos, angle;
-		float damage = 0.0f;
-		UInt32 flags = 0;
-	};
+	using HitEvent = burst::Hit;
+	burst::Filter g_hitFilter;
+	std::vector<HitEvent> g_repeatQueue;
 
 	CRITICAL_SECTION g_lock;
 	bool g_lockInit = false;
@@ -83,15 +80,6 @@ namespace
 		~Locked() { LeaveCriticalSection(&g_lock); }
 	};
 
-	// xNVSE hands each hit to OnHit twice; the second copy is dropped.
-	HitEvent g_lastHit;
-	UInt32 g_lastHitTick = 0;
-	bool SameHit(const HitEvent& a, const HitEvent& b)
-	{
-		return a.victim == b.victim && a.attacker == b.attacker && a.weapon == b.weapon && a.flags == b.flags && a.damage == b.damage &&
-			Dist2(a.pos, b.pos) < 1.0f;
-	}
-
 	void OnHitHandler(TESObjectREFR* /*thisObj*/, void* parameters)
 	{
 		auto** args = static_cast<void**>(parameters);  // { target, attacker }
@@ -103,26 +91,35 @@ namespace
 		if (auto* attacker = static_cast<TESObjectREFR*>(args[1])) e.attacker = attacker->refID;
 		if (void* hd = eng::HitData(victim)) {
 			e.damage = eng::At<float>(hd, 0x14);
-			if (TESForm* w = eng::At<TESForm*>(hd, 0x30)) e.weapon = w->refID;
+			e.location = eng::At<int>(hd, 0x10);
+			if (TESForm* w = eng::At<TESForm*>(hd, 0x30)) {
+				e.weapon = w->refID;
+				e.ranged = w->typeID == kFormType_TESObjectWEAP && !eng::IsMeleeWeaponType(eng::WeaponType(w));
+			}
 			if (e.weapon && e.weapon == proj::g_weaponID) return;  // one of our own drops: no blood from blood
 			// ActorHitData +0x08: the projectile (or explosion) that hit. Our drops come with no weapon.
-			if (auto* projectile = eng::At<TESObjectREFR*>(hd, 0x08))
-				if (projectile->typeID >= kFormType_MissileProjectile && projectile->typeID <= kFormType_FlameProjectile && projectile->baseForm &&
-					proj::g_byBase.count(projectile->baseForm))
-					return;
+			if (auto* projectile = eng::At<TESObjectREFR*>(hd, 0x08)) {
+				if (projectile->typeID >= kFormType_MissileProjectile && projectile->typeID <= kFormType_FlameProjectile) {
+					if (projectile->baseForm && proj::g_byBase.count(projectile->baseForm)) return;
+					e.projectile = projectile->refID;
+				}
+			}
 			e.pos = { eng::At<float>(hd, 0x38), eng::At<float>(hd, 0x3C), eng::At<float>(hd, 0x40) };
 			e.angle = { eng::At<float>(hd, 0x44), eng::At<float>(hd, 0x48), eng::At<float>(hd, 0x4C) };
 			e.flags = eng::At<UInt32>(hd, 0x58);
+			if (e.flags & 0x2000) e.ranged = false;
 			if (!e.attacker)
 				if (auto* src = eng::At<TESObjectREFR*>(hd, 0x00)) e.attacker = src->refID;
 		}
 		// No one, nothing and no damage: a drop or a bit of gore landing on the body, not a wound.
 		if (!e.attacker && !e.weapon && e.damage <= 0.0f) return;
 		Locked lock;
-		const UInt32 tick = GetTickCount();
-		if (tick - g_lastHitTick < 100 && SameHit(e, g_lastHit)) return;
-		g_lastHit = e;
-		g_lastHitTick = tick;
+		e.tick = GetTickCount();
+		if (g_hitFilter.Duplicate(e)) {
+			// Keep callbacks free of file I/O. Inspect duplicates on the main thread.
+			if (g_repeatQueue.size() < 64) g_repeatQueue.push_back(e);
+			return;
+		}
 		if (g_hitQueue.size() < 256) g_hitQueue.push_back(e);
 	}
 
@@ -159,12 +156,13 @@ namespace
 	{
 		const Settings& s = S();
 		TESObjectREFR* victim = eng::LiveRef(e.victim, true);
-		if (!victim || victim == eng::Player() || !victim->parentCell || !eng::CellObjectNode(victim->parentCell)) return;
+		if (!victim || victim == eng::Player() || !victim->parentCell || !eng::CellObjectNode(victim->parentCell))
+			return woundtrace::Event(e, "skip-reference");
 		const blood::Type b = blood::Of(victim);
-		if (b == blood::Type::kNone) return;
+		if (b == blood::Type::kNone) return woundtrace::Event(e, "skip-blood");
 		TESObjectREFR* attacker = eng::LiveRef(e.attacker, false);
 		void* root = eng::RefNiNode(victim);
-		if (!root) return;
+		if (!root) return woundtrace::Event(e, "skip-3d");
 
 		// Where: the impact point, or the chest when the engine left it empty (some melee hits).
 		Vec3 point = e.pos;
@@ -173,7 +171,7 @@ namespace
 			point = chest ? eng::WorldPos(chest) : eng::RefPos(victim) + Vec3{ 0, 0, 64.0f };
 		}
 		if (PlayerCharacter* pc = eng::Player())
-			if (Dist2(point, eng::RefPos(pc)) > s.maxDistance * s.maxDistance) return;
+			if (Dist2(point, eng::RefPos(pc)) > s.maxDistance * s.maxDistance) return woundtrace::Event(e, "skip-distance");
 		// The bullet's path, which is where an exit wound sprays: the engine's impact vector when it
 		// is a direction, otherwise from the attacker. The wound's normal faces back along it.
 		Vec3 dir;
@@ -193,6 +191,7 @@ namespace
 		const float hpNow = eng::ActorValue(victim, 16);
 
 		if (melee) {
+			woundtrace::Event(e, "melee-path");
 			// Blocked blows and blacklisted weapons draw nothing.
 			if (!s.melee || (e.flags & 1) || (isWeapon && melee::g_blacklist.count(weapon->refID)) || !attacker) return;
 			melee::Blow blow;
@@ -211,7 +210,9 @@ namespace
 			return;
 		}
 
-		live::OnBloodyHit(victim->refID, b);
+		const bool shared = live::g_woundBatch.slot >= 0 && live::g_woundBatch.frame == g_frame;
+		const int slot = live::OnBloodyHit(victim->refID, b);
+		woundtrace::Event(e, slot < 0 ? "original" : (shared ? "shared" : "started"), slot, root);
 		drops::Spray(src, point, dir, normal);
 		if (alive) {
 			streams::RememberWound(victim, point, normal);
@@ -363,12 +364,15 @@ namespace
 		for (auto& r : render::g_roots) render::ReleaseRoot(*r, false);
 		render::g_roots.clear();
 		live::Reset();
+		woundtrace::state = woundtrace::State{};
 		g_tasks.clear();
 		g_deathTime.clear();
 		g_perf = PerfWindow{};
 		if (g_lockInit) {
 			Locked lock;
 			g_hitQueue.clear();
+			g_repeatQueue.clear();
+			g_hitFilter = burst::Filter{};
 			g_deathQueue.clear();
 			g_limbQueue.clear();
 		}
@@ -417,12 +421,13 @@ namespace
 			g_testDown = down;
 		}
 		// Keep both sides of the queue swap allocated across combat bursts.
-		static std::vector<HitEvent> hits;
+		static std::vector<HitEvent> hits, repeats;
 		static std::vector<UInt32> deaths;
 		static std::vector<streams::LimbEvent> limbs;
 		{
 			Locked lock;
 			hits.swap(g_hitQueue);
+			repeats.swap(g_repeatQueue);
 			deaths.swap(g_deathQueue);
 			limbs.swap(g_limbQueue);
 		}
@@ -433,6 +438,10 @@ namespace
 			for (const auto& e : hits) ProcessHit(e);
 			for (UInt32 id : deaths) ProcessDeath(id);
 			streams::UpdateLimbs(limbs);
+			if (S().woundTrace) {
+				for (const auto& e : repeats) woundtrace::Event(e, "duplicate");
+				woundtrace::AfterBurst();
+			}
 		}
 		static double nextPrune = 0.0;
 		if (g_deathTime.size() > 1024 && g_now >= nextPrune) {
@@ -456,6 +465,7 @@ namespace
 		render::UpdateRoots(dt);
 		if (start && S().performanceLog) SamplePerformance(start, liveMS, dt, static_cast<UInt32>(hits.size()), static_cast<UInt32>(deaths.size()));
 		hits.clear();
+		repeats.clear();
 		deaths.clear();
 		limbs.clear();
 	}
@@ -464,13 +474,19 @@ namespace
 	NVSEEventManagerInterface* g_events = nullptr;
 	PluginHandle g_handle = kPluginHandle_Invalid;
 
+	void OnImpact(TESObjectREFR* projectile, void* parameters)
+	{
+		proj::OnImpactEvent(projectile, parameters);
+		if (g_ready && g_inGame && S().enabled) woundtrace::Impact(projectile, parameters);
+	}
+
 	// ShowOff NVSE registers OnProjectileImpact with xNVSE's flush-on-load flag: xNVSE drops every handler
 	// of it, native ones included, as a save loads and on New Game. So the handler is set again after each.
 	bool ListenToImpacts()
 	{
 		if (!g_events) return false;
-		g_events->RemoveNativeEventHandler("ShowOff:OnProjectileImpact", proj::OnImpactEvent);
-		return g_events->SetNativeEventHandler("ShowOff:OnProjectileImpact", proj::OnImpactEvent);
+		g_events->RemoveNativeEventHandler("ShowOff:OnProjectileImpact", OnImpact);
+		return g_events->SetNativeEventHandler("ShowOff:OnProjectileImpact", OnImpact);
 	}
 
 	void MessageHandler(NVSEMessagingInterface::Message* msg)
@@ -509,6 +525,8 @@ namespace
 		case NVSEMessagingInterface::kMessage_NewGame:
 			ReleaseEverything();
 			g_inGame = true;
+			PE_LOG("wound/test 1.0.2 trace=%d animated=%d slots=%d VegasShadersModule=%d",
+				S().woundTrace, live::WoundsActive() ? 1 : 0, live::g_woundCount, GetModuleHandleA("VegasShaders.dll") ? 1 : 0);
 			vanilla::RecheckSwitches();
 			if (proj::g_haveShowOff && !ListenToImpacts()) PE_ERROR("ShowOff NVSE's OnProjectileImpact could not be listened to again after loading");
 			break;

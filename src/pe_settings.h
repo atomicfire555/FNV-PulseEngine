@@ -17,6 +17,7 @@ namespace pe
 		// [General]
 		int enabled{ 1 };
 		int debugLevel{ 0 };
+		int woundTrace{ 1 };          // bounded player-only diagnostics in the burst test build
 		int performanceLog{ 1 };       // 10-second summaries in this test build, independent of per-hit tracing
 		// Feature switches
 		int gameTweaks{ 1 };
@@ -231,6 +232,7 @@ namespace pe
 		static const std::vector<Entry> entries{
 			PE_ENTRY("General", "bEnabled", kBool, enabled, 0, 1),
 			PE_ENTRY("Debug", "iLevel", kInt, debugLevel, 0, 1),
+			PE_ENTRY("Debug", "bWoundTrace", kBool, woundTrace, 0, 1),
 			PE_ENTRY("Debug", "bPerformance", kBool, performanceLog, 0, 1),
 			PE_ENTRY("Debug", "iTestKey", kInt, testKey, 0, 255),
 			PE_ENTRY("GameTweaks", "bEnabled", kBool, gameTweaks, 0, 1),

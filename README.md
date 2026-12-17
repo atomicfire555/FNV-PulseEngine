@@ -40,7 +40,7 @@ generators; no game assets are shipped or read.
 ## Install
 
 Install the build artifact like any mod (MO2: install the zip). It contains
-`NVSE\Plugins\PulseEngine.dll` and `.ini`, and `meshes\`, `textures\` and `sound\PulseEngine\`.
+`NVSE\Plugins\PulseEngine.dll` and `.ini`, and `meshes`, `textures` and `sound\PulseEngine`.
 
 Settings: `Data\NVSE\Plugins\PulseEngine.ini`. Put your own changes in `PulseEngine_Custom.ini` next
 to it; saving either while the game runs applies the change within a second.
@@ -80,6 +80,34 @@ or hides the game's or EVE's puff).
   effects; with `iHitPuff=1` (default) the vanilla or EVE puff stays.
 - Mods that change the vanilla flesh impacts' decals: the live wounds take over those impacts' texture
   sets in memory (and put them back when switched off).
+
+## 1.0.2 automatic weapon test
+
+The hit filter distinguishes separate projectile references even if two impacts have the same
+position and damage within 100 ms. For ranged hits with missing IDs, the fallback checks the
+body part and uses a 16 ms duplicate window. The fallback is approximate. The plugin starts
+one wound animation for the texture in use when a batch of hits arrived. Each accepted hit
+still gets its own spray processing. Shots in one batch can share the first hit's tint and
+dripper ownership. The game still decides where to place skinned decals.
+
+The test enables `[Debug] bWoundTrace=1` independently of full debug logging. It logs up to
+96 player projectile impact events and 192 player hit reports per save load. Set it to 0
+to disable. No new DLL dependency is required.
+
+- `wound/impact` reports ShowOff's target and projectile. Coordinates labeled `contact` come
+  from matching impact data. Otherwise the position is labeled `projectilePos`.
+- `wound/hit` reports the hit location code, filter result and zero-based slot. A value of
+  `keptByNewFilter=1` indicates similarity to the last accepted report under the old rule.
+  A duplicate report can be a normal second callback for a single round.
+- `wound/scene` samples the actor's loaded model on hits and about 0.35 and 10 seconds after
+  the last hit. These counts cover matching geometry under that model only. Other render
+  paths can store decals elsewhere. Counts cannot establish whether a specific wound was visible.
+
+For a short comparison, keep the same renderer settings, target, outfit and weapon. Fire
+spaced single shots and a short burst at different spots, then stay in view for 12 seconds.
+Keep a copy of `PulseEngine.log` before relaunching.
+
+The portable regression test runs with `g++ -std=c++17 tests/burst.cpp -o burst-test && ./burst-test`.
 
 ## 1.0.1 performance test
 
