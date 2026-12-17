@@ -441,6 +441,7 @@ namespace
 		}
 		RunDueTasks();
 		streams::UpdateStreams();
+		proj::LaunchQueued();
 		proj::UpdateFlight();
 		int budget = S().raysPerFrame;
 		proj::ProcessLandings(budget);

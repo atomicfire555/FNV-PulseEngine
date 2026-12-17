@@ -20,6 +20,8 @@
 
 #include "pe_drops.h"
 
+#include <deque>
+
 namespace pe::proj
 {
 	// Form IDs in PulseEngine.esp (tools/make_esp.py).
@@ -149,9 +151,9 @@ namespace pe::proj
 			false, 0.0f, 0.0f, cell);
 	}
 
-	inline bool Launch(drops::Kind kind, int record, const drops::Source& src, const Vec3& origin, const Vec3& dir, float speed, float scale)
+	inline bool SpawnNow(drops::Kind kind, int record, const drops::Source& src, const Vec3& origin, const Vec3& dir, float speed, float scale)
 	{
-		if (static_cast<int>(g_live.size()) >= S().maxParticles || !src.cell) return false;
+		if (!src.cell) return false;
 		TESForm* projectile = g_proj[BloodIndex(src.blood)][FirstSlot(kind) + std::min(record, drops::SpecOf(kind).records - 1)];
 		// The engine applies a projectile's record speed at launch, so each launch sets it first.
 		eng::At<float>(projectile, 0x68) = speed;
@@ -174,6 +176,40 @@ namespace pe::proj
 		l.born = g_now;
 		g_live[ref->refID] = l;
 		return true;
+	}
+
+	// Spawning an engine projectile loads its model and makes its physics body, so a burst of 30 in one
+	// frame was a visible hitch. Launches queue here and go out a few per frame; ones that waited too
+	// long (the wound has moved on) are dropped.
+	struct Request
+	{
+		drops::Kind kind;
+		int record;
+		drops::Source src;
+		Vec3 origin, dir;
+		float speed, scale;
+		double at;
+	};
+	inline std::deque<Request> g_queue;
+
+	inline bool Launch(drops::Kind kind, int record, const drops::Source& src, const Vec3& origin, const Vec3& dir, float speed, float scale)
+	{
+		const int cap = std::min(S().maxParticles, S().maxEngineDrops);
+		if (!src.cell || static_cast<int>(g_live.size() + g_queue.size()) >= cap) return false;
+		g_queue.push_back({ kind, record, src, origin, dir, speed, scale, g_now });
+		return true;
+	}
+
+	inline void LaunchQueued()
+	{
+		int budget = std::max(1, S().launchesPerFrame);
+		while (!g_queue.empty() && budget > 0) {
+			Request r = g_queue.front();
+			g_queue.pop_front();
+			if (g_now - r.at > 0.25) continue;
+			SpawnNow(r.kind, r.record, r.src, r.origin, r.dir, r.speed, r.scale);
+			--budget;
+		}
 	}
 
 	// Each frame: follow every drop in flight (its direction for the landing, a stump drop's shrink).
@@ -579,6 +615,7 @@ namespace pe::proj
 
 	inline void ReleaseAll()
 	{
+		g_queue.clear();
 		g_live.clear();
 		g_landings.clear();
 		g_ownedDecals.clear();

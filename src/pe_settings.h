@@ -186,6 +186,9 @@ namespace pe
 		// New Vegas only
 		int raysPerFrame{ 160 };       // [Performance] Havok rays a frame for drops and decals
 		int maxParticles{ 1500 };      // [Performance] live drops at once
+		int maxEngineDrops{ 150 };     // [Performance] engine-projectile drops in flight at once
+		int launchesPerFrame{ 6 };     // [Performance] engine-projectile drops spawned per frame (the rest wait a few frames)
+		int liveDecalSteps{ 1 };       // [Performance] animation steps per sheet frame (1..4)
 		int maxDecals{ 1200 };         // [Performance] the plugin's own world decals at once
 		float decalLifetime{ 600.0f }; // [Performance] seconds a world splat stays (pools and walls have their own)
 		int busyThreshold{ 192 };     // resident decals before additional ordinary splats use the short lifetime
@@ -290,6 +293,9 @@ namespace pe
 			PE_ENTRY("Sounds", "fMeleeImpactVolume", kFloat, meleeBouncerVolume, 0, 1),
 			PE_ENTRY("Performance", "iRaysPerFrame", kInt, raysPerFrame, 20, 600),
 			PE_ENTRY("Performance", "iMaxDrops", kInt, maxParticles, 100, 4000),
+			PE_ENTRY("Performance", "iMaxEngineDrops", kInt, maxEngineDrops, 20, 1500),
+			PE_ENTRY("Performance", "iLaunchesPerFrame", kInt, launchesPerFrame, 1, 64),
+			PE_ENTRY("Performance", "iAnimationSteps", kInt, liveDecalSteps, 1, 4),
 			PE_ENTRY("Performance", "iMaxDecals", kInt, maxDecals, 50, 4000),
 			PE_ENTRY("Performance", "fDecalLifetime", kFloat, decalLifetime, 10, 3600),
 			PE_ENTRY("Performance", "iBusyDecalThreshold", kInt, busyThreshold, 0, 4000),

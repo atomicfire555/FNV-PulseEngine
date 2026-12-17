@@ -166,7 +166,7 @@ namespace pe::live
 		std::vector<std::uint8_t> pixels;
 		std::uint64_t used = 0;
 	};
-	inline FrameCache g_frameCache[6];
+	inline FrameCache g_frameCache[12];  // ~3-7 MB; with many marks animating, 6 kept unpacking the same frames
 	inline std::uint64_t g_frameUse = 0;
 
 	inline const std::uint8_t* Frame(const Sheet& sheet, std::uint32_t frame)
@@ -513,7 +513,10 @@ namespace pe::live
 		if (!spreadNow) return;
 		const float last = static_cast<float>(SheetOf(s).frames - 1);
 		const float pace = s.kind == Kind::kWall ? s.pace : 1.0f;
-		const float position = std::min(last, std::floor(t * pace / std::max(0.1f, seconds) * last * 4.0f) / 4.0f);
+		// Steps per sheet frame ([Performance] iAnimationSteps): 1 draws whole frames only (cheapest:
+		// no blending), 4 blends quarter steps as Pulse Engine does.
+		const float steps = static_cast<float>(std::clamp(S().liveDecalSteps, 1, 4));
+		const float position = std::min(last, std::floor(t * pace / std::max(0.1f, seconds) * last * steps) / steps);
 		if (position != s.drawn) {
 			if (g_uploadBudget <= 0 || !Upload(s, position)) return;
 			s.drawn = position;
